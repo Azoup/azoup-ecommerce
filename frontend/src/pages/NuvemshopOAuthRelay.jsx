@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 
-const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '');
+import { getBackendBaseUrl } from '../utils/backendUrl';
+
+const BACKEND_URL = getBackendBaseUrl();
 
 function redirectToSettings(flash) {
   const qs = new URLSearchParams({ menu: 'Settings' });
@@ -27,7 +29,7 @@ export function NuvemshopOAuthRelay() {
     }
 
     if (!BACKEND_URL) {
-      setError('VITE_BACKEND_URL não configurado no frontend.');
+      setError('URL do backend não configurada. Defina VITE_BACKEND_URL na Vercel.');
       return;
     }
 

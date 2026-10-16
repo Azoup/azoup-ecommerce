@@ -62,7 +62,11 @@ import { createOAuthState, verifyOAuthState } from '../lib/oauthState.js';
 import { requireSupabaseAdmin } from '../lib/supabaseAdmin.js';
 
 const router = Router();
-const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
+const FRONTEND_URL = (
+  process.env.ECOMMERCE_FRONTEND_URL
+  || process.env.FRONTEND_URL
+  || 'http://localhost:5173'
+).replace(/\/$/, '');
 
 const syncLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

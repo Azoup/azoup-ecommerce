@@ -1,12 +1,8 @@
 import { supabase } from './supabase';
-
-const CONFIGURED_BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '');
+import { backendConnectionErrorMessage, getBackendBaseUrl } from '../utils/backendUrl';
 
 function resolveBackendBase() {
-  if (import.meta.env.DEV && typeof window !== 'undefined') {
-    return '';
-  }
-  return CONFIGURED_BACKEND_URL;
+  return getBackendBaseUrl();
 }
 
 async function getAuthToken({ forceRefresh = false } = {}) {
@@ -53,9 +49,7 @@ async function authFetch(path, options = {}, retried = false) {
       await new Promise((resolve) => { setTimeout(resolve, 1000); });
       return authFetch(path, options, true);
     }
-    throw new Error(
-      'Não foi possível conectar ao servidor. Verifique se o backend está rodando (porta 3001).',
-    );
+    throw new Error(backendConnectionErrorMessage());
   }
 
   if ([502, 503, 504].includes(res.status) && !retried) {

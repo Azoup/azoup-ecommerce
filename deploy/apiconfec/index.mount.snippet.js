@@ -1,21 +1,39 @@
-// Cole no backend/index.js do apiconfec (após as rotas existentes)
-
-// 1) No express.json existente, adicione verify para HMAC Nuvemshop (se ainda não tiver):
-// const { captureNuvemshopWebhookRawBody } = await import(
-//   './marketplace-ecommerce/lib/marketplaceWebhookBody.js'
-// );
-// app.use(express.json({ limit: '1mb', verify: captureNuvemshopWebhookRawBody }));
+// Cole no backend/index.js do apiconfec (depois das rotas existentes, antes do listen).
 
 void (async () => {
-  if (!process.env.MARKETPLACE_WEBHOOK_SECRET?.trim()) {
-    return;
+  try {
+    const { default: marketplaceRoutes } = await import(
+      './marketplace-ecommerce/routes/marketplaceRoutes.js'
+    );
+    app.use('/api/marketplace', marketplaceRoutes);
+  } catch (err) {
+    console.error('[marketplace] Falha ao montar painel:', err.message);
   }
+
+  try {
+    const { default: ecommerceBillingRoutes } = await import(
+      './marketplace-ecommerce/routes/billingRoutes.js'
+    );
+    app.use('/api/billing', ecommerceBillingRoutes);
+  } catch (err) {
+    console.error('[marketplace] Falha ao montar billing e-commerce:', err.message);
+  }
+
+  try {
+    const { default: ecommerceStorageRoutes } = await import(
+      './marketplace-ecommerce/routes/storageRoutes.js'
+    );
+    app.use('/api/ecommerce/storage', ecommerceStorageRoutes);
+  } catch (err) {
+    console.error('[marketplace] Falha ao montar storage e-commerce:', err.message);
+  }
+
+  if (!process.env.MARKETPLACE_WEBHOOK_SECRET?.trim()) return;
   try {
     const { default: marketplaceWebhookRoutes } = await import(
       './marketplace-ecommerce/routes/marketplaceWebhookRoutes.js'
     );
     app.use('/api/marketplace', marketplaceWebhookRoutes);
-    console.log('[marketplace] Webhooks: stock-changed + nuvemshop (pedidos)');
   } catch (err) {
     console.error('[marketplace] Falha ao montar webhooks:', err.message);
   }

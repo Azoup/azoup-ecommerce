@@ -12,21 +12,13 @@ O módulo é **ESM isolado** (`package.json` com `"type": "module"`) — não al
 
 Após rodar o script de cópia (abaixo), o apiconfec terá:
 
-```
-backend/marketplace-ecommerce/
-  package.json
-  routes/
-    marketplaceWebhookRoutes.js
-  lib/
-    supabaseAdmin.js, tokenCrypto.js, marketplaceConfig.js
-    marketplaceIntegration.js, marketplaceIntegrationRead.js
-    marketplaceWebhookAuth.js, marketplaceWebhookBody.js, marketplaceWebhooks.js
-    estoqueLedger.js, nuvemshopClient.js, nuvemshopOrderStatuses.js, trayOrderStatuses.js
-    marketplaceStockSync.js, marketplaceOrderSync.js
-    marketplaceProductMap.js, integracaoEventLog.js, trayConfig.js
-```
+O pacote inclui o painel (OAuth, catálogo, vendas), estoque, pedidos, billing de loja e upload de imagem. Tudo responde em `https://apiconfec.azoup.com.br`.
 
-**Não copie** `marketplaceRoutes.js` completo — evita OAuth/painel no apiconfec. O pacote inclui **estoque** (Supabase) e **pedidos** (Nuvemshop → Pedido Aprovado).
+Rotas novas no apiconfec:
+
+- `/api/marketplace/*` — painel e webhooks
+- `/api/billing/ecommerce-store-status/:clienteId` — pode adicionar loja
+- `/api/ecommerce/storage/*` — fotos do e-commerce (não mexe no `/api/storage` do Confec)
 
 ## 2. Script de cópia (no PC)
 
@@ -147,9 +139,17 @@ Teste de pedido: faça uma venda de teste na Nuvemshop (produtos **vinculados**,
 O trigger no Supabase chama o apiconfec após cada INSERT válido de estoque.
 A Nuvemshop chama o apiconfec quando há pedido novo/atualizado/pago.
 
-## 9. Painel e-commerce (azoup-ecommerce)
+## 9. Um servidor só
 
-OAuth, comparar catálogo e **regras de importação de pedidos** continuam no app **azoup-ecommerce**. Em produção, **estoque e pedidos automáticos** rodam no apiconfec.
+O frontend (Vercel) aponta para este backend:
+
+```env
+VITE_BACKEND_URL=https://apiconfec.azoup.com.br
+```
+
+No `.env` do apiconfec, `ECOMMERCE_FRONTEND_URL` é a URL do site na Vercel. Inclua essa origem em `BACKEND_ALLOWED_ORIGINS`.
+
+`NUVEMSHOP_REDIRECT_URI` continua o relay do frontend: `https://SEU-FRONTEND/oauth/nuvemshop/callback`.
 
 ### Regras de pedido (importante)
 

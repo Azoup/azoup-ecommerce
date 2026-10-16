@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
-const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || 'http://localhost:3001').replace(/\/$/, '');
+import { getBackendBaseUrl } from '../utils/backendUrl';
+
+const BACKEND_URL = getBackendBaseUrl() || 'http://localhost:3001';
 
 export function TrayOAuthRelay() {
   const [searchParams] = useSearchParams();

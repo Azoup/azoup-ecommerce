@@ -36,6 +36,7 @@ app.get('/health', (_req, res) => {
 app.use('/api/billing', billingRoutes);
 app.use('/api/auth/password-reset', passwordResetRoutes);
 app.use('/api/storage', storageRoutes);
+app.use('/api/ecommerce/storage', storageRoutes);
 app.use('/api/marketplace', marketplaceRoutes);
 
 app.use((err, _req, res, _next) => {

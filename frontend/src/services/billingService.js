@@ -1,8 +1,7 @@
-const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '');
+import { getBackendBaseUrl } from '../utils/backendUrl';
 
 function resolveBillingBase() {
-  if (import.meta.env.DEV && typeof window !== 'undefined') return '';
-  return BACKEND_URL;
+  return getBackendBaseUrl();
 }
 
 export async function fetchSubscription(clienteId) {

@@ -29,8 +29,12 @@ export function getDefaultTrayCallbackUri() {
 }
 
 export function getFrontendTrayOAuthRelayUri() {
-  const frontend = process.env.FRONTEND_URL || 'http://localhost:5173';
-  return `${frontend.replace(/\/$/, '')}/oauth/tray/callback`;
+  const frontend = (
+    process.env.ECOMMERCE_FRONTEND_URL
+    || process.env.FRONTEND_URL
+    || 'http://localhost:5173'
+  ).replace(/\/$/, '');
+  return `${frontend}/oauth/tray/callback`;
 }
 
 export function getConfiguredTrayRedirectUri() {

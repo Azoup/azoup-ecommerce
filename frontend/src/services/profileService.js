@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
+import { getBackendBaseUrl } from '../utils/backendUrl';
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
+const BACKEND_URL = getBackendBaseUrl();
 
 async function getAccessToken() {
   const { data: { session } } = await supabase.auth.getSession();
@@ -41,7 +42,7 @@ export async function uploadProfilePhoto(file) {
   const formData = new FormData();
   formData.append('file', file);
 
-  const res = await fetch(`${BACKEND_URL}/api/storage/upload-profile`, {
+  const res = await fetch(`${BACKEND_URL}/api/ecommerce/storage/upload-profile`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     body: formData,

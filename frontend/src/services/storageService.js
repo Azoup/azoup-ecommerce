@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
+import { getBackendBaseUrl } from '../utils/backendUrl';
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
+const BACKEND_URL = getBackendBaseUrl();
 
 async function getAccessToken() {
   const { data: { session } } = await supabase.auth.getSession();
@@ -14,7 +15,7 @@ export async function uploadProductImage(file, produtoId) {
   formData.append('produtoId', produtoId);
   formData.append('bucket', 'produtos');
 
-  const res = await fetch(`${BACKEND_URL}/api/storage/upload`, {
+  const res = await fetch(`${BACKEND_URL}/api/ecommerce/storage/upload`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     body: formData,
@@ -29,7 +30,7 @@ export async function uploadProductImage(file, produtoId) {
 
 export async function deleteStorageFile(path, bucket = 'produtos') {
   const token = await getAccessToken();
-  const res = await fetch(`${BACKEND_URL}/api/storage/delete`, {
+  const res = await fetch(`${BACKEND_URL}/api/ecommerce/storage/delete`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,

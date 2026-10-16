@@ -7,9 +7,16 @@ export function getDefaultRedirectUri() {
   return `${backendUrl.replace(/\/$/, '')}/api/marketplace/nuvemshop/callback`;
 }
 
+export function getEcommerceFrontendUrl() {
+  return (
+    process.env.ECOMMERCE_FRONTEND_URL
+    || process.env.FRONTEND_URL
+    || 'http://localhost:5173'
+  ).replace(/\/$/, '');
+}
+
 export function getFrontendOAuthRelayUri() {
-  const frontend = process.env.FRONTEND_URL || 'http://localhost:5173';
-  return `${frontend.replace(/\/$/, '')}/oauth/nuvemshop/callback`;
+  return `${getEcommerceFrontendUrl()}/oauth/nuvemshop/callback`;
 }
 
 export function getConfiguredRedirectUri() {
