@@ -37,17 +37,20 @@ export function getFrontendTrayOAuthRelayUri() {
   return `${frontend}/oauth/tray/callback`;
 }
 
-export function getConfiguredTrayRedirectUri() {
-  return process.env.TRAY_REDIRECT_URI?.trim() || getFrontendTrayOAuthRelayUri();
-}
-
 export function getTrayOAuthRedirectUriCandidates() {
-  const candidates = [
+  const isLocal = (v) => /localhost|127\.0\.0\.1/i.test(String(v || ''));
+  const raw = [
     process.env.TRAY_REDIRECT_URI?.trim(),
     getFrontendTrayOAuthRelayUri(),
     getDefaultTrayCallbackUri(),
   ].filter(Boolean);
-  return [...new Set(candidates)];
+  const unique = [...new Set(raw)];
+  const production = unique.filter((uri) => !isLocal(uri));
+  return production.length > 0 ? production : unique;
+}
+
+export function getConfiguredTrayRedirectUri() {
+  return getTrayOAuthRedirectUriCandidates()[0] || getFrontendTrayOAuthRelayUri();
 }
 
 export function getEnvTrayCredentials() {

@@ -1,5 +1,9 @@
 const MARKETPLACE = 'nuvemshop';
 
+function isLocalhostUrl(value) {
+  return /localhost|127\.0\.0\.1/i.test(String(value || ''));
+}
+
 export function getDefaultRedirectUri() {
   const backendUrl = process.env.BACKEND_URL
     || process.env.NUVEMSHOP_REDIRECT_URI?.replace(/\/api\/marketplace\/nuvemshop\/callback$/, '')
@@ -19,17 +23,22 @@ export function getFrontendOAuthRelayUri() {
   return `${getEcommerceFrontendUrl()}/oauth/nuvemshop/callback`;
 }
 
-export function getConfiguredRedirectUri() {
-  return process.env.NUVEMSHOP_REDIRECT_URI?.trim() || getDefaultRedirectUri();
-}
-
 export function getOAuthRedirectUriCandidates() {
-  const candidates = [
+  const raw = [
     process.env.NUVEMSHOP_REDIRECT_URI?.trim(),
     getFrontendOAuthRelayUri(),
     getDefaultRedirectUri(),
   ].filter(Boolean);
-  return [...new Set(candidates)];
+
+  const unique = [...new Set(raw)];
+  const production = unique.filter((uri) => !isLocalhostUrl(uri));
+  // Em produção nunca use localhost se existir URL pública.
+  if (production.length > 0) return production;
+  return unique;
+}
+
+export function getConfiguredRedirectUri() {
+  return getOAuthRedirectUriCandidates()[0] || getDefaultRedirectUri();
 }
 
 export function getEnvNuvemshopCredentials() {
