@@ -143,7 +143,7 @@ router.delete('/integrations/:integracaoId', requireAuth, async (req, res) => {
     await disconnectIntegration(req.userData.cliente_id, req.params.integracaoId);
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -439,7 +439,7 @@ router.delete('/nuvemshop/disconnect', requireAuth, async (req, res) => {
     await disconnectIntegration(req.userData.cliente_id, integracaoId);
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 

@@ -15,7 +15,7 @@ import { FormInput, FormPicker, FormCheckbox } from '../ui/FormComponents';
 import { MarketplaceSelector } from '../integration/MarketplaceSelector';
 import { toFriendlyErrorMessage } from '../../utils/helpers';
 
-const ECOMMERCE_STORE_PRICE_BRL = 97;
+const ECOMMERCE_STORE_PRICE_BRL_DEFAULT = 97;
 
 function resolveSelectedId(list, currentId) {
   if (currentId && list.some((item) => item.id === currentId)) return currentId;
@@ -183,7 +183,7 @@ function LojaVinculadaCard({
   const handleDisconnect = async () => {
     if (!confirm(
       `Desconectar a loja "${nome || loja.nome}"?\n\n`
-      + `A cobrança de R$ ${ECOMMERCE_STORE_PRICE_BRL}/mês desta loja será removida da assinatura na próxima fatura.`,
+      + `A cobrança mensal desta loja será removida da assinatura na próxima fatura (se ela não fizer parte do piso do plano).`,
     )) return;
     setDisconnecting(true);
     setError('');
@@ -369,11 +369,11 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
         }
         if (billing.podeAdicionar === false && !billing.skipped) {
           throw new Error(
-            'Não é possível adicionar loja cobrável. Verifique a assinatura Stripe ativa no Confec.',
+            'Não é possível adicionar loja cobrável. Verifique a assinatura ativa no Confec (Stripe ou Asaas).',
           );
         }
 
-        const price = billing.unitPriceBrl || ECOMMERCE_STORE_PRICE_BRL;
+        const price = billing.unitPriceBrl || ECOMMERCE_STORE_PRICE_BRL_DEFAULT;
         const ok = confirm(
           `Adicionar esta loja incluirá +R$ ${price}/mês na assinatura Confec (próxima fatura).\n\nDeseja continuar?`,
         );
@@ -383,7 +383,7 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
         }
       } else {
         const ok = confirm(
-          `Adicionar esta loja incluirá +R$ ${ECOMMERCE_STORE_PRICE_BRL}/mês na assinatura Confec (próxima fatura).\n\nDeseja continuar?`,
+          `Adicionar esta loja incluirá +R$ ${ECOMMERCE_STORE_PRICE_BRL_DEFAULT}/mês na assinatura Confec (próxima fatura).\n\nDeseja continuar?`,
         );
         if (!ok) {
           setAdding(false);
@@ -428,7 +428,8 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
         <h3 className="settings-section-subtitle">Adicionar loja</h3>
         <p className="settings-section-desc settings-add-loja-desc">
           Escolha o marketplace, defina um nome interno e as regras de preço e estoque desta loja.
-          Cada loja vinculada adiciona R$ {ECOMMERCE_STORE_PRICE_BRL}/mês na assinatura Confec.
+          Cada loja vinculada adiciona o valor unitário da sua assinatura Confec
+          (legado R$ {ECOMMERCE_STORE_PRICE_BRL_DEFAULT}/mês; cobrança avulsa usa o preço configurado, em geral R$ 99).
         </p>
 
         <LojaConfigForm

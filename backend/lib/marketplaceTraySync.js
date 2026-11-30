@@ -699,7 +699,12 @@ export async function saveTrayIntegration(clienteId, tokenData) {
       marketplaceIntegracaoId: data.id,
     });
   } catch (billingErr) {
-    console.error('[tray] Billing e-commerce (+R$97) falhou:', billingErr.message);
+    console.error('[tray] Billing e-commerce falhou — revertendo conexão:', billingErr.message);
+    await supabase
+      .from('marketplace_integracao')
+      .update({ status: 'disconnected', updated_at: new Date().toISOString() })
+      .eq('id', data.id)
+      .eq('cliente_id', clienteId);
     await logIntegracaoEvent(clienteId, {
       categoria: 'conexao',
       nivel: 'error',
@@ -709,6 +714,12 @@ export async function saveTrayIntegration(clienteId, tokenData) {
       lojaNome: nome,
       mensagem: billingErr.message,
     });
+    const err = new Error(
+      billingErr.message
+      || 'A Confec recusou a cobrança desta loja. A conexão não foi mantida.',
+    );
+    err.status = billingErr.status || 402;
+    throw err;
   }
 
   return data;

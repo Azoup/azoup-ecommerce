@@ -2004,7 +2004,12 @@ export async function saveIntegration(clienteId, tokenData) {
       marketplaceIntegracaoId: data.id,
     });
   } catch (billingErr) {
-    console.error('[marketplace] Billing e-commerce (+R$97) falhou:', billingErr.message);
+    console.error('[marketplace] Billing e-commerce falhou — revertendo conexão:', billingErr.message);
+    await supabase
+      .from('marketplace_integracao')
+      .update({ status: 'disconnected', updated_at: new Date().toISOString() })
+      .eq('id', data.id)
+      .eq('cliente_id', clienteId);
     await logIntegracaoEvent(clienteId, {
       categoria: 'conexao',
       nivel: 'error',
@@ -2014,6 +2019,12 @@ export async function saveIntegration(clienteId, tokenData) {
       lojaNome: nome,
       mensagem: billingErr.message,
     });
+    const err = new Error(
+      billingErr.message
+      || 'A Confec recusou a cobrança desta loja. A conexão não foi mantida.',
+    );
+    err.status = billingErr.status || 402;
+    throw err;
   }
 
   return data;
@@ -2028,21 +2039,13 @@ export async function disconnectIntegration(clienteId, integracaoId) {
     .eq('id', integracaoId)
     .maybeSingle();
 
-  const { error } = await supabase
-    .from('marketplace_integracao')
-    .update({ status: 'disconnected', updated_at: new Date().toISOString() })
-    .eq('cliente_id', clienteId)
-    .eq('id', integracaoId);
-
-  if (error) throw error;
-
   try {
     const { deactivateEcommerceStoreBilling } = await import('./ecommerceBillingClient.js');
     await deactivateEcommerceStoreBilling(clienteId, {
       marketplaceIntegracaoId: integracaoId,
     });
   } catch (billingErr) {
-    console.error('[marketplace] Billing e-commerce (−R$97) falhou:', billingErr.message);
+    console.error('[marketplace] Billing e-commerce (−loja) falhou:', billingErr.message);
     await logIntegracaoEvent(clienteId, {
       categoria: 'conexao',
       nivel: 'error',
@@ -2052,7 +2055,25 @@ export async function disconnectIntegration(clienteId, integracaoId) {
       lojaNome: integration?.nome || integration?.store_name || null,
       mensagem: billingErr.message,
     });
+    // 400 = loja no piso do plano (ecommerce_piso_anual) — manter conectada
+    if (billingErr.status === 400) {
+      const err = new Error(
+        billingErr.message
+        || 'Esta loja faz parte do plano contratado e não pode ser desconectada.',
+      );
+      err.status = 400;
+      throw err;
+    }
+    throw billingErr;
   }
+
+  const { error } = await supabase
+    .from('marketplace_integracao')
+    .update({ status: 'disconnected', updated_at: new Date().toISOString() })
+    .eq('cliente_id', clienteId)
+    .eq('id', integracaoId);
+
+  if (error) throw error;
 
   await logIntegracaoEvent(clienteId, {
     categoria: 'conexao',
