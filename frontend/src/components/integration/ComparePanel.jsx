@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { IconChevronDown, IconChevronRight } from '../ui/Icons';
+import { IntegrationProductSearchBar } from './IntegrationProductSearchBar';
 import {
   buildCompareProductGroups,
+  filterProductGroups,
   resolveCompareGroupStatus,
 } from '../../utils/integrationProductGroups';
 import {
@@ -380,6 +382,7 @@ export function ComparePanel({
   stockAutoResolve,
   onRefresh,
 }) {
+  const [search, setSearch] = useState('');
   const [expandedProductIds, setExpandedProductIds] = useState(() => new Set());
   const [resolvingKey, setResolvingKey] = useState('');
   const [message, setMessage] = useState('');
@@ -394,6 +397,14 @@ export function ComparePanel({
   const [savingLink, setSavingLink] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
   const groups = useMemo(() => buildCompareProductGroups(items), [items]);
+  const visibleGroups = useMemo(
+    () => filterProductGroups(groups, search),
+    [groups, search],
+  );
+  const visibleVariationCount = useMemo(
+    () => visibleGroups.reduce((sum, group) => sum + group.variations.length, 0),
+    [visibleGroups],
+  );
   const azoupGroup = groups.find((group) => group.productId === azoupGroupId) || null;
   const ecommerceGroup = groups.find((group) => group.productId === ecommerceGroupId) || null;
 
@@ -591,6 +602,13 @@ export function ComparePanel({
         </div>
       )}
 
+      <IntegrationProductSearchBar
+        value={search}
+        onChange={setSearch}
+        productCount={visibleGroups.length}
+        variationCount={visibleVariationCount}
+      />
+
       <div style={{ marginBottom: '1rem' }}>
         {!linkMode ? (
           <button type="button" className="btn btn-outline" onClick={() => setLinkMode(true)}>
@@ -743,7 +761,14 @@ export function ComparePanel({
             </tr>
           </thead>
           <tbody>
-            {groups.map((group) => (
+            {visibleGroups.length === 0 && (
+              <tr>
+                <td colSpan={12} className="integration-meta">
+                  Nenhum produto encontrado para essa pesquisa.
+                </td>
+              </tr>
+            )}
+            {visibleGroups.map((group) => (
               <CompareProductGroupRows
                 key={group.productId}
                 group={group}

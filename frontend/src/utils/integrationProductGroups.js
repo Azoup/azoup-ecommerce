@@ -110,17 +110,28 @@ function normalizeSearchTerm(query) {
   return String(query || '').trim().toLowerCase();
 }
 
+function variationMatchesSearch(variation, query) {
+  const item = variation.item;
+  const ecommerce = item?.external ?? item?.nuvemshop ?? null;
+  const fields = [
+    variation.sku,
+    variation.label,
+    item?.azoup?.nome,
+    item?.azoup?.sku,
+    ecommerce?.nome,
+    ecommerce?.sku,
+  ];
+
+  return fields.some((field) => String(field || '').toLowerCase().includes(query));
+}
+
 function groupMatchesSearch(group, query) {
   if (!query) return true;
 
   if (group.nome?.toLowerCase().includes(query)) return true;
   if (group.sku?.toLowerCase().includes(query)) return true;
 
-  return group.variations.some((variation) => {
-    if (variation.sku?.toLowerCase().includes(query)) return true;
-    if (variation.label?.toLowerCase().includes(query)) return true;
-    return false;
-  });
+  return group.variations.some((variation) => variationMatchesSearch(variation, query));
 }
 
 export function filterProductGroups(groups, query) {
