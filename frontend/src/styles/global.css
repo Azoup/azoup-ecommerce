@@ -2051,12 +2051,39 @@ a:hover {
   cursor: pointer;
 }
 
+.compare-row-select {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.compare-link-checkbox {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--primary, #e07a2f);
+  cursor: pointer;
+}
+
+.compare-link-checkbox:disabled {
+  cursor: not-allowed;
+}
+
+.compare-link-modal {
+  max-width: 760px;
+  max-height: min(85vh, 720px);
+  overflow: auto;
+}
+
 .compare-link-box {
   margin: 0 0 1rem;
   padding: 1rem;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
+}
+
+.compare-link-pairs {
+  margin-top: 0.75rem;
 }
 
 .compare-link-columns {

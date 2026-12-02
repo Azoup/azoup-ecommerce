@@ -269,6 +269,7 @@ function CompareProductGroupRows({
   onResolve,
   linkMode,
   picked,
+  linkLocked,
   onPickGroup,
   onUnlinkGroup,
   onUnlinkVariation,
@@ -286,15 +287,27 @@ function CompareProductGroupRows({
         onClick={() => onToggleExpand(group.productId)}
       >
         <td onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className="integration-expand-btn"
-            aria-label={expanded ? 'Recolher variações' : 'Expandir variações'}
-            aria-expanded={expanded}
-            onClick={() => onToggleExpand(group.productId)}
-          >
-            {expanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
-          </button>
+          <div className="compare-row-select">
+            {linkMode && groupLinkSide(group) && (
+              <input
+                type="checkbox"
+                className="compare-link-checkbox"
+                checked={picked}
+                disabled={linkLocked}
+                aria-label={groupLinkSide(group) === 'azoup' ? 'Selecionar produto do Confec' : 'Selecionar produto da loja'}
+                onChange={() => onPickGroup?.(group)}
+              />
+            )}
+            <button
+              type="button"
+              className="integration-expand-btn"
+              aria-label={expanded ? 'Recolher variações' : 'Expandir variações'}
+              aria-expanded={expanded}
+              onClick={() => onToggleExpand(group.productId)}
+            >
+              {expanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
+            </button>
+          </div>
         </td>
         <td>
           {groupStatus?.type === 'uniform' ? (
@@ -332,15 +345,6 @@ function CompareProductGroupRows({
             resolvingKey={resolvingKey}
             onResolve={onResolve}
           />
-          {linkMode && groupLinkSide(group) && (
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => onPickGroup?.(group)}
-            >
-              {groupLinkSide(group) === 'azoup' ? 'Escolher Confec' : 'Escolher loja'}
-            </button>
-          )}
           {!linkMode && group.variations.some((variation) => variation.item?.map_id) && (
             <button
               type="button"
@@ -386,6 +390,7 @@ export function ComparePanel({
   const [pendingAzoupKey, setPendingAzoupKey] = useState('');
   const [pendingEcommerceKey, setPendingEcommerceKey] = useState('');
   const [pairs, setPairs] = useState([]);
+  const [variationPopupOpen, setVariationPopupOpen] = useState(false);
   const [savingLink, setSavingLink] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
   const groups = useMemo(() => buildCompareProductGroups(items), [items]);
@@ -440,27 +445,37 @@ export function ComparePanel({
     }
   };
 
-  const resetLinking = () => {
-    setLinkMode(false);
-    setAzoupGroupId('');
-    setEcommerceGroupId('');
+  const clearPairs = () => {
     setPendingAzoupKey('');
     setPendingEcommerceKey('');
     setPairs([]);
   };
 
+  const resetLinking = () => {
+    setLinkMode(false);
+    setAzoupGroupId('');
+    setEcommerceGroupId('');
+    setVariationPopupOpen(false);
+    clearPairs();
+  };
+
   const pickGroup = (group) => {
     const side = groupLinkSide(group);
     if (side === 'azoup') {
-      setAzoupGroupId(group.productId);
-      setPairs([]);
-      setPendingAzoupKey('');
-    } else if (side === 'ecommerce') {
-      setEcommerceGroupId(group.productId);
-      setPairs([]);
-      setPendingEcommerceKey('');
+      if (azoupGroupId && azoupGroupId !== group.productId) return;
+      const nextId = azoupGroupId === group.productId ? '' : group.productId;
+      setAzoupGroupId(nextId);
+      clearPairs();
+      setVariationPopupOpen(Boolean(nextId && ecommerceGroupId));
+      return;
     }
-    setExpandedProductIds((prev) => new Set([...prev, group.productId]));
+    if (side === 'ecommerce') {
+      if (ecommerceGroupId && ecommerceGroupId !== group.productId) return;
+      const nextId = ecommerceGroupId === group.productId ? '' : group.productId;
+      setEcommerceGroupId(nextId);
+      clearPairs();
+      setVariationPopupOpen(Boolean(azoupGroupId && nextId));
+    }
   };
 
   const chooseVariation = (side, variation) => {
@@ -592,87 +607,108 @@ export function ComparePanel({
         <div className="compare-link-box">
           <strong>Vincular sem alterar o cadastro</strong>
           <p className="integration-meta">
-            Escolha um produto só do Confec e um só da loja. Depois clique numa variação de cada lado para formar o par.
-            Variação sem par continua solta.
+            Marque um produto do Confec e um da loja. Enquanto um lado estiver marcado, os outros desse lado ficam bloqueados.
+            As variações abrem em seguida para você parear.
           </p>
           <p className="integration-meta">
             Confec: {azoupGroup?.nome || 'nenhum'} · Loja: {ecommerceGroup?.nome || 'nenhuma'}
           </p>
-          {azoupGroup && ecommerceGroup && (
-            <>
-              <div className="compare-link-columns">
-                <div>
-                  <strong>Variações do Confec</strong>
-                  {azoupGroup.variations.map((variation) => {
-                    const key = String(variation.variationKey);
-                    const paired = pairs.some((pair) => pair.azoupKey === key);
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        className={`btn btn-sm btn-outline compare-link-option${pendingAzoupKey === key || paired ? ' is-selected' : ''}`}
-                        disabled={paired}
-                        onClick={() => chooseVariation('azoup', variation)}
-                      >
-                        <span>{variation.label} · {variation.item?.azoup?.sku || 'sem SKU'}</span>
-                        <span>{paired ? 'pareada' : 'escolher'}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div>
-                  <strong>Variações da loja</strong>
-                  {ecommerceGroup.variations.map((variation) => {
-                    const key = String(variation.variationKey);
-                    const paired = pairs.some((pair) => pair.ecommerceKey === key);
-                    const ecommerce = getEcommerceItem(variation.item);
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        className={`btn btn-sm btn-outline compare-link-option${pendingEcommerceKey === key || paired ? ' is-selected' : ''}`}
-                        disabled={paired}
-                        onClick={() => chooseVariation('ecommerce', variation)}
-                      >
-                        <span>{variation.label} · {ecommerce?.sku || 'sem SKU'}</span>
-                        <span>{paired ? 'pareada' : 'escolher'}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-              {pairs.length > 0 && (
-                <div style={{ marginTop: '0.75rem' }}>
-                  {pairs.map((pair) => {
-                    const azoup = azoupGroup.variations.find((variation) => String(variation.variationKey) === pair.azoupKey);
-                    const ecommerce = ecommerceGroup.variations.find((variation) => String(variation.variationKey) === pair.ecommerceKey);
-                    return (
-                      <div key={`${pair.azoupKey}:${pair.ecommerceKey}`} className="compare-link-pair">
-                        <span>{azoup?.label} = {ecommerce?.label}</span>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline"
-                          onClick={() => setPairs((prev) => prev.filter((item) => item !== pair))}
-                        >
-                          Desfazer par
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              <div style={{ marginTop: '0.75rem' }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!pairs.length || savingLink}
-                  onClick={saveLink}
-                >
-                  {savingLink ? 'Salvando...' : 'Salvar vínculo'}
-                </button>
-              </div>
-            </>
+          {azoupGroup && ecommerceGroup && !variationPopupOpen && (
+            <button type="button" className="btn btn-primary" onClick={() => setVariationPopupOpen(true)}>
+              Parear variações
+            </button>
           )}
+        </div>
+      )}
+
+      {linkMode && variationPopupOpen && azoupGroup && ecommerceGroup && (
+        <div className="modal-overlay" onClick={() => setVariationPopupOpen(false)}>
+          <div
+            className="modal-content compare-link-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Parear variações"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2>Parear variações</h2>
+            <p className="integration-meta">
+              {azoupGroup.nome} e {ecommerceGroup.nome}. Clique uma variação de cada coluna. O cadastro não é alterado.
+            </p>
+            <div className="compare-link-columns">
+              <div>
+                <strong>Confec</strong>
+                {azoupGroup.variations.map((variation) => {
+                  const key = String(variation.variationKey);
+                  const paired = pairs.some((pair) => pair.azoupKey === key);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`btn btn-sm btn-outline compare-link-option${pendingAzoupKey === key || paired ? ' is-selected' : ''}`}
+                      disabled={paired}
+                      onClick={() => chooseVariation('azoup', variation)}
+                    >
+                      <span>{variation.label} · {variation.item?.azoup?.sku || 'sem SKU'}</span>
+                      <span>{paired ? 'pareada' : 'escolher'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div>
+                <strong>Loja</strong>
+                {ecommerceGroup.variations.map((variation) => {
+                  const key = String(variation.variationKey);
+                  const paired = pairs.some((pair) => pair.ecommerceKey === key);
+                  const ecommerce = getEcommerceItem(variation.item);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`btn btn-sm btn-outline compare-link-option${pendingEcommerceKey === key || paired ? ' is-selected' : ''}`}
+                      disabled={paired}
+                      onClick={() => chooseVariation('ecommerce', variation)}
+                    >
+                      <span>{variation.label} · {ecommerce?.sku || 'sem SKU'}</span>
+                      <span>{paired ? 'pareada' : 'escolher'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {pairs.length > 0 && (
+              <div className="compare-link-pairs">
+                {pairs.map((pair) => {
+                  const azoup = azoupGroup.variations.find((variation) => String(variation.variationKey) === pair.azoupKey);
+                  const ecommerce = ecommerceGroup.variations.find((variation) => String(variation.variationKey) === pair.ecommerceKey);
+                  return (
+                    <div key={`${pair.azoupKey}:${pair.ecommerceKey}`} className="compare-link-pair">
+                      <span>{azoup?.label} = {ecommerce?.label}</span>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        onClick={() => setPairs((prev) => prev.filter((item) => item !== pair))}
+                      >
+                        Desfazer par
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn btn-secondary" onClick={() => setVariationPopupOpen(false)}>
+                Fechar
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!pairs.length || savingLink}
+                onClick={saveLink}
+              >
+                {savingLink ? 'Salvando...' : 'Salvar vínculo'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -692,7 +728,7 @@ export function ComparePanel({
         <table className="product-table integration-table integration-product-table">
           <thead>
             <tr>
-              <th style={{ width: 40 }} />
+              <th style={{ width: 72 }} />
               <th>Status</th>
               <th>Produto / Variação</th>
               <th>SKU Azoup</th>
@@ -717,6 +753,10 @@ export function ComparePanel({
                 onResolve={handleResolve}
                 linkMode={linkMode}
                 picked={group.productId === azoupGroupId || group.productId === ecommerceGroupId}
+                linkLocked={(
+                  (groupLinkSide(group) === 'azoup' && Boolean(azoupGroupId) && group.productId !== azoupGroupId)
+                  || (groupLinkSide(group) === 'ecommerce' && Boolean(ecommerceGroupId) && group.productId !== ecommerceGroupId)
+                )}
                 onPickGroup={pickGroup}
                 onUnlinkGroup={(selected) => {
                   const mapIds = selected.variations.map((variation) => variation.item?.map_id).filter(Boolean);
