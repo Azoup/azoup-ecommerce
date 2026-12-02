@@ -2051,6 +2051,42 @@ a:hover {
   cursor: pointer;
 }
 
+.compare-link-box {
+  margin: 0 0 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.compare-link-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin-top: 0.75rem;
+}
+
+.compare-link-option,
+.compare-link-pair {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  margin-top: 0.35rem;
+  text-align: left;
+}
+
+.compare-link-option.is-selected,
+tr.compare-link-picked {
+  outline: 2px solid var(--primary, #e07a2f);
+}
+
+@media (max-width: 800px) {
+  .compare-link-columns {
+    grid-template-columns: 1fr;
+  }
+}
+
 .integration-variation-row {
   padding: 1.25rem 0;
 }

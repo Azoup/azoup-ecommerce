@@ -5,8 +5,10 @@ import {
   resolveCompareGroupStatus,
 } from '../../utils/integrationProductGroups';
 import {
+  linkNuvemshopVariations,
   syncNuvemshopPrices,
   syncNuvemshopSkus,
+  unlinkNuvemshopProducts,
 } from '../../services/marketplaceService';
 
 const STATUS_LABELS = {
@@ -187,10 +189,20 @@ function CompareGroupActions({
   return null;
 }
 
+function groupLinkSide(group) {
+  const status = resolveCompareGroupStatus(group.variations);
+  if (status?.type !== 'uniform') return null;
+  if (status.status === 'only_azoup') return 'azoup';
+  if (status.status === 'only_nuvemshop' || status.status === 'only_external') return 'ecommerce';
+  return null;
+}
+
 function CompareVariationRow({
   variation,
   resolvingKey,
   onResolve,
+  onUnlinkVariation,
+  unlinking,
 }) {
   const { item } = variation;
   const ecommerce = getEcommerceItem(item);
@@ -224,6 +236,16 @@ function CompareVariationRow({
           resolvingKey={resolvingKey}
           onResolve={onResolve}
         />
+        {item.map_id && (
+          <button
+            type="button"
+            className="btn btn-sm btn-outline"
+            disabled={unlinking}
+            onClick={() => onUnlinkVariation?.(item)}
+          >
+            Desvincular variação
+          </button>
+        )}
       </td>
     </tr>
   );
@@ -245,7 +267,12 @@ function CompareProductGroupRows({
   onToggleExpand,
   resolvingKey,
   onResolve,
-  onBulkStockPull,
+  linkMode,
+  picked,
+  onPickGroup,
+  onUnlinkGroup,
+  onUnlinkVariation,
+  unlinking,
 }) {
   const groupStatus = resolveCompareGroupStatus(group.variations);
   const hasMultiple = group.variations.length > 1;
@@ -255,7 +282,7 @@ function CompareProductGroupRows({
   return (
     <>
       <tr
-        className="integration-product-row compare-product-row"
+        className={`integration-product-row compare-product-row${picked ? ' compare-link-picked' : ''}`}
         onClick={() => onToggleExpand(group.productId)}
       >
         <td onClick={(e) => e.stopPropagation()}>
@@ -305,6 +332,25 @@ function CompareProductGroupRows({
             resolvingKey={resolvingKey}
             onResolve={onResolve}
           />
+          {linkMode && groupLinkSide(group) && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={() => onPickGroup?.(group)}
+            >
+              {groupLinkSide(group) === 'azoup' ? 'Escolher Confec' : 'Escolher loja'}
+            </button>
+          )}
+          {!linkMode && group.variations.some((variation) => variation.item?.map_id) && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              disabled={unlinking}
+              onClick={() => onUnlinkGroup?.(group)}
+            >
+              Desvincular
+            </button>
+          )}
         </td>
       </tr>
 
@@ -314,6 +360,8 @@ function CompareProductGroupRows({
           variation={variation}
           resolvingKey={resolvingKey}
           onResolve={onResolve}
+          onUnlinkVariation={onUnlinkVariation}
+          unlinking={unlinking}
         />
       ))}
     </>
@@ -332,7 +380,17 @@ export function ComparePanel({
   const [resolvingKey, setResolvingKey] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [linkMode, setLinkMode] = useState(false);
+  const [azoupGroupId, setAzoupGroupId] = useState('');
+  const [ecommerceGroupId, setEcommerceGroupId] = useState('');
+  const [pendingAzoupKey, setPendingAzoupKey] = useState('');
+  const [pendingEcommerceKey, setPendingEcommerceKey] = useState('');
+  const [pairs, setPairs] = useState([]);
+  const [savingLink, setSavingLink] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
   const groups = useMemo(() => buildCompareProductGroups(items), [items]);
+  const azoupGroup = groups.find((group) => group.productId === azoupGroupId) || null;
+  const ecommerceGroup = groups.find((group) => group.productId === ecommerceGroupId) || null;
 
   useEffect(() => {
     const conflictProductIds = new Set();
@@ -382,6 +440,97 @@ export function ComparePanel({
     }
   };
 
+  const resetLinking = () => {
+    setLinkMode(false);
+    setAzoupGroupId('');
+    setEcommerceGroupId('');
+    setPendingAzoupKey('');
+    setPendingEcommerceKey('');
+    setPairs([]);
+  };
+
+  const pickGroup = (group) => {
+    const side = groupLinkSide(group);
+    if (side === 'azoup') {
+      setAzoupGroupId(group.productId);
+      setPairs([]);
+      setPendingAzoupKey('');
+    } else if (side === 'ecommerce') {
+      setEcommerceGroupId(group.productId);
+      setPairs([]);
+      setPendingEcommerceKey('');
+    }
+    setExpandedProductIds((prev) => new Set([...prev, group.productId]));
+  };
+
+  const chooseVariation = (side, variation) => {
+    const key = String(variation.variationKey);
+    const used = pairs.some((pair) => pair.azoupKey === key || pair.ecommerceKey === key);
+    if (used) return;
+
+    if (side === 'azoup') {
+      if (pendingEcommerceKey) {
+        setPairs((prev) => [...prev, { azoupKey: key, ecommerceKey: pendingEcommerceKey }]);
+        setPendingAzoupKey('');
+        setPendingEcommerceKey('');
+        return;
+      }
+      setPendingAzoupKey(key);
+      return;
+    }
+
+    if (pendingAzoupKey) {
+      setPairs((prev) => [...prev, { azoupKey: pendingAzoupKey, ecommerceKey: key }]);
+      setPendingAzoupKey('');
+      setPendingEcommerceKey('');
+      return;
+    }
+    setPendingEcommerceKey(key);
+  };
+
+  const saveLink = async () => {
+    if (!integracaoId || !azoupGroup || !ecommerceGroup || !pairs.length) return;
+    setSavingLink(true);
+    setError('');
+    setMessage('');
+    try {
+      const payload = pairs.map((pair) => {
+        const azoup = azoupGroup.variations.find((variation) => String(variation.variationKey) === pair.azoupKey);
+        const ecommerce = ecommerceGroup.variations.find((variation) => String(variation.variationKey) === pair.ecommerceKey);
+        return {
+          produtoCorTamanhoId: azoup?.item?.produto_cor_tamanho_id,
+          externalVariantId: ecommerce?.item?.external_variant_id,
+          externalProductId: ecommerce?.item?.external_product_id,
+        };
+      });
+      await linkNuvemshopVariations(payload, integracaoId);
+      setMessage('Produtos vinculados. Nome, SKU, preço e estoque não foram alterados.');
+      resetLinking();
+      await onRefresh?.();
+    } catch (err) {
+      setError(err.message || 'Falha ao vincular.');
+    } finally {
+      setSavingLink(false);
+    }
+  };
+
+  const unlinkMaps = async (body) => {
+    if (!integracaoId) return;
+    if (!window.confirm('Desvincular? O cadastro dos produtos não será alterado.')) return;
+    setUnlinking(true);
+    setError('');
+    setMessage('');
+    try {
+      await unlinkNuvemshopProducts({ integracaoId, ...body });
+      setMessage('Vínculo removido.');
+      await onRefresh?.();
+    } catch (err) {
+      setError(err.message || 'Falha ao desvincular.');
+    } finally {
+      setUnlinking(false);
+    }
+  };
+
   if (loading) {
     return <div className="empty-state">Comparando catálogos...</div>;
   }
@@ -427,6 +576,106 @@ export function ComparePanel({
         </div>
       )}
 
+      <div style={{ marginBottom: '1rem' }}>
+        {!linkMode ? (
+          <button type="button" className="btn btn-outline" onClick={() => setLinkMode(true)}>
+            Vincular produtos
+          </button>
+        ) : (
+          <button type="button" className="btn btn-secondary" onClick={resetLinking}>
+            Cancelar vínculo
+          </button>
+        )}
+      </div>
+
+      {linkMode && (
+        <div className="compare-link-box">
+          <strong>Vincular sem alterar o cadastro</strong>
+          <p className="integration-meta">
+            Escolha um produto só do Confec e um só da loja. Depois clique numa variação de cada lado para formar o par.
+            Variação sem par continua solta.
+          </p>
+          <p className="integration-meta">
+            Confec: {azoupGroup?.nome || 'nenhum'} · Loja: {ecommerceGroup?.nome || 'nenhuma'}
+          </p>
+          {azoupGroup && ecommerceGroup && (
+            <>
+              <div className="compare-link-columns">
+                <div>
+                  <strong>Variações do Confec</strong>
+                  {azoupGroup.variations.map((variation) => {
+                    const key = String(variation.variationKey);
+                    const paired = pairs.some((pair) => pair.azoupKey === key);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`btn btn-sm btn-outline compare-link-option${pendingAzoupKey === key || paired ? ' is-selected' : ''}`}
+                        disabled={paired}
+                        onClick={() => chooseVariation('azoup', variation)}
+                      >
+                        <span>{variation.label} · {variation.item?.azoup?.sku || 'sem SKU'}</span>
+                        <span>{paired ? 'pareada' : 'escolher'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div>
+                  <strong>Variações da loja</strong>
+                  {ecommerceGroup.variations.map((variation) => {
+                    const key = String(variation.variationKey);
+                    const paired = pairs.some((pair) => pair.ecommerceKey === key);
+                    const ecommerce = getEcommerceItem(variation.item);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`btn btn-sm btn-outline compare-link-option${pendingEcommerceKey === key || paired ? ' is-selected' : ''}`}
+                        disabled={paired}
+                        onClick={() => chooseVariation('ecommerce', variation)}
+                      >
+                        <span>{variation.label} · {ecommerce?.sku || 'sem SKU'}</span>
+                        <span>{paired ? 'pareada' : 'escolher'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {pairs.length > 0 && (
+                <div style={{ marginTop: '0.75rem' }}>
+                  {pairs.map((pair) => {
+                    const azoup = azoupGroup.variations.find((variation) => String(variation.variationKey) === pair.azoupKey);
+                    const ecommerce = ecommerceGroup.variations.find((variation) => String(variation.variationKey) === pair.ecommerceKey);
+                    return (
+                      <div key={`${pair.azoupKey}:${pair.ecommerceKey}`} className="compare-link-pair">
+                        <span>{azoup?.label} = {ecommerce?.label}</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => setPairs((prev) => prev.filter((item) => item !== pair))}
+                        >
+                          Desfazer par
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!pairs.length || savingLink}
+                  onClick={saveLink}
+                >
+                  {savingLink ? 'Salvando...' : 'Salvar vínculo'}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {summary && (
         <div className="integration-summary">
           <span>Total: {summary.total}</span>
@@ -466,6 +715,17 @@ export function ComparePanel({
                 onToggleExpand={toggleExpand}
                 resolvingKey={resolvingKey}
                 onResolve={handleResolve}
+                linkMode={linkMode}
+                picked={group.productId === azoupGroupId || group.productId === ecommerceGroupId}
+                onPickGroup={pickGroup}
+                onUnlinkGroup={(selected) => {
+                  const mapIds = selected.variations.map((variation) => variation.item?.map_id).filter(Boolean);
+                  const produtoId = selected.variations.find((variation) => variation.item?.produto_id)?.item?.produto_id;
+                  const externalProductId = selected.variations.find((variation) => variation.item?.external_product_id)?.item?.external_product_id;
+                  unlinkMaps(mapIds.length ? { mapIds } : { produtoId, externalProductId });
+                }}
+                onUnlinkVariation={(item) => unlinkMaps({ mapIds: [item.map_id] })}
+                unlinking={unlinking}
               />
             ))}
           </tbody>

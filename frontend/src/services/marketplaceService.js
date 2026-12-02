@@ -239,6 +239,20 @@ export async function fetchMarketplaceAuthUrl({ marketplace, nome, storeUrl, tab
   return fetchNuvemshopAuthUrl({ nome, tabelaPrecoId, pontaEstoqueId });
 }
 
+export async function linkNuvemshopVariations(pairs, integracaoId) {
+  return authFetch('/api/marketplace/nuvemshop/link-variations', {
+    method: 'POST',
+    body: JSON.stringify({ integracaoId, pairs }),
+  });
+}
+
+export async function unlinkNuvemshopProducts({ integracaoId, mapIds, produtoId, externalProductId }) {
+  return authFetch('/api/marketplace/nuvemshop/unlink', {
+    method: 'POST',
+    body: JSON.stringify({ integracaoId, mapIds, produtoId, externalProductId }),
+  });
+}
+
 export async function compareMarketplaceCatalog({ integracaoId } = {}) {
   return compareNuvemshopCatalog({ integracaoId });
 }

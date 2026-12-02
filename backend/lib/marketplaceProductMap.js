@@ -69,6 +69,196 @@ export async function unlinkMarketplaceProductMapsByIds({
   return { removed: ids.length };
 }
 
+function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+/**
+ * Grava só o mapa. Não altera nome, SKU, preço ou estoque de nenhum lado.
+ */
+export async function linkManualVariationPairs({
+  clienteId,
+  integracaoId,
+  pairs = [],
+  usuarioId = null,
+  integracaoNome = null,
+}) {
+  const normalized = pairs.map((pair) => ({
+    produtoCorTamanhoId: String(pair.produtoCorTamanhoId || pair.produto_cor_tamanho_id || '').trim(),
+    externalVariantId: String(pair.externalVariantId || pair.external_variant_id || '').trim(),
+    externalProductId: String(pair.externalProductId || pair.external_product_id || '').trim(),
+  })).filter((pair) => pair.produtoCorTamanhoId && pair.externalVariantId && pair.externalProductId);
+
+  if (!normalized.length) {
+    throw httpError(400, 'Selecione ao menos um par de variações.');
+  }
+
+  const produtoIdsEsperados = new Set();
+  const externalProducts = new Set(normalized.map((pair) => pair.externalProductId));
+  if (externalProducts.size !== 1) {
+    throw httpError(400, 'Todas as variações da loja precisam ser do mesmo produto.');
+  }
+
+  const seenAzoup = new Set();
+  const seenExternal = new Set();
+  for (const pair of normalized) {
+    if (seenAzoup.has(pair.produtoCorTamanhoId) || seenExternal.has(pair.externalVariantId)) {
+      throw httpError(400, 'Cada variação só pode entrar em um par.');
+    }
+    seenAzoup.add(pair.produtoCorTamanhoId);
+    seenExternal.add(pair.externalVariantId);
+  }
+
+  const supabase = requireSupabaseAdmin();
+  const variationIds = [...seenAzoup];
+  const { data: variations, error: variationError } = await supabase
+    .from('produto_cor_tamanho')
+    .select('id, produto_id')
+    .in('id', variationIds);
+
+  if (variationError) throw variationError;
+  if ((variations || []).length !== variationIds.length) {
+    throw httpError(400, 'Uma das variações do Confec não foi encontrada.');
+  }
+
+  for (const variation of variations) {
+    produtoIdsEsperados.add(variation.produto_id);
+  }
+  if (produtoIdsEsperados.size !== 1) {
+    throw httpError(400, 'Todas as variações do Confec precisam ser do mesmo produto.');
+  }
+
+  const produtoId = [...produtoIdsEsperados][0];
+  const { data: produto, error: produtoError } = await supabase
+    .from('produtos')
+    .select('id, cliente_id')
+    .eq('id', produtoId)
+    .eq('cliente_id', clienteId)
+    .maybeSingle();
+
+  if (produtoError) throw produtoError;
+  if (!produto) {
+    throw httpError(403, 'Produto não pertence a esta conta.');
+  }
+
+  const externalProductId = [...externalProducts][0];
+  const { data: existing, error: mapError } = await supabase
+    .from('marketplace_produto_map')
+    .select('id, produto_id, produto_cor_tamanho_id, external_product_id, external_variant_id')
+    .eq('cliente_id', clienteId)
+    .eq('marketplace', MARKETPLACE)
+    .eq('integracao_id', integracaoId);
+
+  if (mapError) throw mapError;
+
+  for (const pair of normalized) {
+    const byExternal = (existing || []).find(
+      (row) => String(row.external_variant_id) === pair.externalVariantId,
+    );
+    if (byExternal && byExternal.produto_cor_tamanho_id !== pair.produtoCorTamanhoId) {
+      throw httpError(409, 'Uma variação da loja já está vinculada a outro produto.');
+    }
+    const byAzoup = (existing || []).find(
+      (row) => row.produto_cor_tamanho_id === pair.produtoCorTamanhoId,
+    );
+    if (byAzoup && String(byAzoup.external_variant_id) !== pair.externalVariantId) {
+      throw httpError(409, 'Uma variação do Confec já está vinculada a outra variação da loja.');
+    }
+  }
+
+  const now = new Date().toISOString();
+  const rows = normalized.map((pair) => ({
+    cliente_id: clienteId,
+    marketplace: MARKETPLACE,
+    integracao_id: integracaoId,
+    produto_id: produtoId,
+    produto_cor_tamanho_id: pair.produtoCorTamanhoId,
+    external_product_id: externalProductId,
+    external_variant_id: pair.externalVariantId,
+    last_sync_at: now,
+    last_sync_direction: 'manual',
+  }));
+
+  const { error: upsertError } = await supabase
+    .from('marketplace_produto_map')
+    .upsert(rows, { onConflict: 'integracao_id,external_variant_id' });
+
+  if (upsertError) throw upsertError;
+
+  await logIntegracaoEvent(clienteId, {
+    categoria: 'produto',
+    nivel: 'success',
+    acao: 'manual_link',
+    titulo: `Vínculo manual (${rows.length} variação(ões))`,
+    integracaoId,
+    lojaNome: integracaoNome,
+    mensagem: 'Produtos marcados como iguais. Cadastro, nome, SKU, preço e estoque não foram alterados.',
+    payload: {
+      produto_id: produtoId,
+      external_product_id: externalProductId,
+      pairs: rows.length,
+    },
+    usuarioId,
+  });
+
+  return { linked: rows.length, produtoId, externalProductId };
+}
+
+export async function unlinkManualProductLink({
+  clienteId,
+  integracaoId,
+  mapIds = [],
+  produtoId = null,
+  externalProductId = null,
+  usuarioId = null,
+  integracaoNome = null,
+}) {
+  const ids = [...new Set((mapIds || []).filter(Boolean))];
+  if (ids.length) {
+    return unlinkMarketplaceProductMapsByIds({
+      clienteId,
+      mapIds: ids,
+      reason: 'Vínculo manual desfeito pela cliente.',
+      integracaoId,
+      integracaoNome,
+      usuarioId,
+    });
+  }
+
+  if (!produtoId && !externalProductId) {
+    throw httpError(400, 'Informe o vínculo que deve ser desfeito.');
+  }
+
+  const supabase = requireSupabaseAdmin();
+  let query = supabase
+    .from('marketplace_produto_map')
+    .select('id')
+    .eq('cliente_id', clienteId)
+    .eq('marketplace', MARKETPLACE)
+    .eq('integracao_id', integracaoId);
+
+  if (produtoId) query = query.eq('produto_id', produtoId);
+  if (externalProductId) query = query.eq('external_product_id', String(externalProductId));
+
+  const { data, error } = await query;
+  if (error) throw error;
+
+  return unlinkMarketplaceProductMapsByIds({
+    clienteId,
+    mapIds: (data || []).map((row) => row.id),
+    reason: 'Vínculo manual desfeito pela cliente.',
+    integracaoId,
+    integracaoNome,
+    usuarioId,
+    payload: {
+      produto_id: produtoId,
+      external_product_id: externalProductId ? String(externalProductId) : null,
+    },
+  });
+}
+
 export async function unlinkMarketplaceMapsByExternalProduct({
   clienteId,
   integracaoId,

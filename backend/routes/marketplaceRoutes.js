@@ -60,6 +60,10 @@ import {
 } from '../lib/trayConfig.js';
 import { createOAuthState, verifyOAuthState } from '../lib/oauthState.js';
 import { requireSupabaseAdmin } from '../lib/supabaseAdmin.js';
+import {
+  linkManualVariationPairs,
+  unlinkManualProductLink,
+} from '../lib/marketplaceProductMap.js';
 
 const router = Router();
 const FRONTEND_URL = (
@@ -467,6 +471,54 @@ router.get('/nuvemshop/compare', requireAuth, syncLimiter, async (req, res) => {
     console.error('[compare]', err);
     const status = err.message?.includes('não encontrada') ? 404 : 500;
     res.status(status).json({ error: err.message });
+  }
+});
+
+router.post('/nuvemshop/link-variations', requireAuth, async (req, res) => {
+  try {
+    const integracaoId = readIntegracaoId(req.body);
+    if (!integracaoId) {
+      return res.status(400).json({ error: 'integracaoId é obrigatório' });
+    }
+    const integration = await getIntegration(req.userData.cliente_id, integracaoId);
+    if (!integration) {
+      return res.status(404).json({ error: 'Loja vinculada não encontrada.' });
+    }
+    const data = await linkManualVariationPairs({
+      clienteId: req.userData.cliente_id,
+      integracaoId,
+      pairs: req.body?.pairs,
+      usuarioId: req.userData.id,
+      integracaoNome: integration?.nome || integration?.store_name || null,
+    });
+    res.json({ ok: true, ...data });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+router.post('/nuvemshop/unlink', requireAuth, async (req, res) => {
+  try {
+    const integracaoId = readIntegracaoId(req.body);
+    if (!integracaoId) {
+      return res.status(400).json({ error: 'integracaoId é obrigatório' });
+    }
+    const integration = await getIntegration(req.userData.cliente_id, integracaoId);
+    if (!integration) {
+      return res.status(404).json({ error: 'Loja vinculada não encontrada.' });
+    }
+    const data = await unlinkManualProductLink({
+      clienteId: req.userData.cliente_id,
+      integracaoId,
+      mapIds: req.body?.mapIds,
+      produtoId: req.body?.produtoId || null,
+      externalProductId: req.body?.externalProductId || null,
+      usuarioId: req.userData.id,
+      integracaoNome: integration?.nome || integration?.store_name || null,
+    });
+    res.json({ ok: true, ...data });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
