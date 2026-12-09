@@ -191,11 +191,20 @@ function CompareGroupActions({
   return null;
 }
 
+function isUnlinkedStoreVariation(variation) {
+  const status = variation.item?.status;
+  return (status === 'only_nuvemshop' || status === 'only_external')
+    && variation.item?.external_variant_id
+    && !variation.item?.produto_id;
+}
+
 function groupLinkSide(group) {
-  const status = resolveCompareGroupStatus(group.variations);
-  if (status?.type !== 'uniform') return null;
-  if (status.status === 'only_azoup') return 'azoup';
-  if (status.status === 'only_nuvemshop' || status.status === 'only_external') return 'ecommerce';
+  const hasAzoup = group.variations.some(
+    (variation) => variation.item?.status === 'only_azoup' && variation.item?.produto_cor_tamanho_id,
+  );
+  const hasStore = group.variations.some(isUnlinkedStoreVariation);
+  if (hasAzoup && !hasStore) return 'azoup';
+  if (hasStore && !hasAzoup) return 'ecommerce';
   return null;
 }
 
@@ -655,7 +664,7 @@ export function ComparePanel({
             <div className="compare-link-columns">
               <div>
                 <strong>Confec</strong>
-                {azoupGroup.variations.map((variation) => {
+                {azoupGroup.variations.filter((variation) => variation.item?.status === 'only_azoup').map((variation) => {
                   const key = String(variation.variationKey);
                   const paired = pairs.some((pair) => pair.azoupKey === key);
                   return (
@@ -674,7 +683,7 @@ export function ComparePanel({
               </div>
               <div>
                 <strong>Loja</strong>
-                {ecommerceGroup.variations.map((variation) => {
+                {ecommerceGroup.variations.filter(isUnlinkedStoreVariation).map((variation) => {
                   const key = String(variation.variationKey);
                   const paired = pairs.some((pair) => pair.ecommerceKey === key);
                   const ecommerce = getEcommerceItem(variation.item);

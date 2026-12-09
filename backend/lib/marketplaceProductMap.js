@@ -84,6 +84,7 @@ export async function linkManualVariationPairs({
   pairs = [],
   usuarioId = null,
   integracaoNome = null,
+  marketplace = MARKETPLACE,
 }) {
   const normalized = pairs.map((pair) => ({
     produtoCorTamanhoId: String(pair.produtoCorTamanhoId || pair.produto_cor_tamanho_id || '').trim(),
@@ -148,7 +149,7 @@ export async function linkManualVariationPairs({
     .from('marketplace_produto_map')
     .select('id, produto_id, produto_cor_tamanho_id, external_product_id, external_variant_id')
     .eq('cliente_id', clienteId)
-    .eq('marketplace', MARKETPLACE)
+    .eq('marketplace', marketplace)
     .eq('integracao_id', integracaoId);
 
   if (mapError) throw mapError;
@@ -171,7 +172,7 @@ export async function linkManualVariationPairs({
   const now = new Date().toISOString();
   const rows = normalized.map((pair) => ({
     cliente_id: clienteId,
-    marketplace: MARKETPLACE,
+    marketplace,
     integracao_id: integracaoId,
     produto_id: produtoId,
     produto_cor_tamanho_id: pair.produtoCorTamanhoId,
@@ -214,6 +215,7 @@ export async function unlinkManualProductLink({
   externalProductId = null,
   usuarioId = null,
   integracaoNome = null,
+  marketplace = MARKETPLACE,
 }) {
   const ids = [...new Set((mapIds || []).filter(Boolean))];
   if (ids.length) {
@@ -236,7 +238,7 @@ export async function unlinkManualProductLink({
     .from('marketplace_produto_map')
     .select('id')
     .eq('cliente_id', clienteId)
-    .eq('marketplace', MARKETPLACE)
+    .eq('marketplace', marketplace)
     .eq('integracao_id', integracaoId);
 
   if (produtoId) query = query.eq('produto_id', produtoId);

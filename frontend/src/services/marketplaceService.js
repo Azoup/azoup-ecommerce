@@ -218,8 +218,36 @@ export async function fetchNuvemshopOrderDetail(externalOrderId, { integracaoId 
   return authFetch(`/api/marketplace/nuvemshop/orders/${encodeURIComponent(externalOrderId)}${query}`);
 }
 
+export async function connectPloomesAccount({ nome, userKey, tabelaPrecoId, pontaEstoqueId }) {
+  return authFetch('/api/marketplace/ploomes/connect', {
+    method: 'POST',
+    body: JSON.stringify({ nome, userKey, tabelaPrecoId, pontaEstoqueId }),
+  });
+}
+
+export async function fetchPloomesCustomers(integracaoId, query = '') {
+  const params = new URLSearchParams({ integracaoId });
+  if (query) params.set('q', query);
+  return authFetch(`/api/marketplace/ploomes/customers?${params.toString()}`);
+}
+
+export async function linkPloomesCustomer({ integracaoId, cadastroId, externalContactId }) {
+  return authFetch('/api/marketplace/ploomes/link-customer', {
+    method: 'POST',
+    body: JSON.stringify({ integracaoId, cadastroId, externalContactId }),
+  });
+}
+
+export async function unlinkPloomesCustomer({ integracaoId, mapId }) {
+  return authFetch('/api/marketplace/ploomes/unlink-customer', {
+    method: 'POST',
+    body: JSON.stringify({ integracaoId, mapId }),
+  });
+}
+
 export const MARKETPLACE_LABELS = {
   nuvemshop: 'Nuvemshop',
+  ploomes: 'Ploomes',
   tray: 'Tray',
   mercadolivre: 'Mercado Livre',
   shopify: 'Shopify',

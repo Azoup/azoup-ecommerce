@@ -23,6 +23,12 @@ import {
 import { getTrayImportStatusDefinitions } from './trayOrderStatuses.js';
 import { isTrayIntegrationEnabled } from './trayConfig.js';
 import {
+  comparePloomesCatalog,
+  connectPloomes,
+  exportToPloomes,
+  importFromPloomes,
+} from './ploomesSync.js';
+import {
   syncAndListOrders as syncNuvemshopOrders,
   listStoredOrders,
   getMarketplaceOrderDetail,
@@ -47,6 +53,9 @@ export async function compareCatalog(clienteId, options = {}) {
   if (integration.marketplace === 'tray') {
     return compareTrayCatalog(clienteId, options);
   }
+  if (integration.marketplace === 'ploomes') {
+    return comparePloomesCatalog(clienteId, options);
+  }
   return compareNuvemshopCatalog(clienteId, options);
 }
 
@@ -54,6 +63,9 @@ export async function importProducts(clienteId, importRequests, options = {}) {
   const integration = await resolveMarketplaceIntegration(clienteId, options.integracaoId);
   if (integration.marketplace === 'tray') {
     return importFromTray(clienteId, importRequests, options);
+  }
+  if (integration.marketplace === 'ploomes') {
+    return importFromPloomes(clienteId, importRequests, options);
   }
   return importFromNuvemshop(clienteId, importRequests, options);
 }
@@ -63,6 +75,9 @@ export async function exportProducts(clienteId, exportRequests, options = {}) {
   if (integration.marketplace === 'tray') {
     return exportToTray(clienteId, exportRequests, options);
   }
+  if (integration.marketplace === 'ploomes') {
+    return exportToPloomes(clienteId, exportRequests, options);
+  }
   return exportToNuvemshop(clienteId, exportRequests, options);
 }
 
@@ -70,6 +85,9 @@ export async function syncStock(clienteId, items, options = {}) {
   const integration = await resolveMarketplaceIntegration(clienteId, options.integracaoId);
   if (integration.marketplace === 'tray') {
     return syncTrayStock(clienteId, items, options);
+  }
+  if (integration.marketplace === 'ploomes') {
+    return { results: [], skipped: true, reason: 'ploomes_stock_sync_not_available' };
   }
   return syncNuvemshopStock(clienteId, items, options);
 }
@@ -79,6 +97,9 @@ export async function syncProductPrices(clienteId, options = {}) {
   if (integration.marketplace === 'tray') {
     return { results: [], skipped: true, reason: 'tray_price_sync_not_implemented' };
   }
+  if (integration.marketplace === 'ploomes') {
+    return { results: [], skipped: true, reason: 'ploomes_price_sync_not_available' };
+  }
   return syncNuvemshopPrices(clienteId, options);
 }
 
@@ -86,6 +107,9 @@ export async function syncProductSkus(clienteId, options = {}) {
   const integration = await resolveMarketplaceIntegration(clienteId, options.integracaoId);
   if (integration.marketplace === 'tray') {
     return { results: [], skipped: true, reason: 'tray_sku_sync_not_implemented' };
+  }
+  if (integration.marketplace === 'ploomes') {
+    return { results: [], skipped: true, reason: 'ploomes_sku_sync_not_available' };
   }
   return syncNuvemshopSkus(clienteId, options);
 }
@@ -110,4 +134,5 @@ export {
   getIntegrationStatus,
   updateIntegrationSettings,
   saveIntegration,
+  connectPloomes,
 };

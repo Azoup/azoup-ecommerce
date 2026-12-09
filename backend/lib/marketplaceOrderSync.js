@@ -435,9 +435,10 @@ function extractOrderAddress(order) {
 }
 
 function buildBuyerObservacao(order, buyer) {
-  const parts = [`Importado da Nuvemshop — pedido #${order.number || order.id}`];
+  const originLabel = order.marketplace === 'ploomes' ? 'Ploomes' : 'Nuvemshop';
+  const parts = [`Importado do ${originLabel} — pedido #${order.number || order.id}`];
   if (buyer.externalCustomerId) {
-    parts.push(`cliente Nuvemshop ${buyer.externalCustomerId}`);
+    parts.push(`cliente ${originLabel} ${buyer.externalCustomerId}`);
   }
   return parts.join(' · ');
 }
@@ -526,9 +527,11 @@ async function findExistingBuyerClient(supabase, tenantId, buyer) {
 }
 
 async function createBuyerClient(supabase, tenantId, buyer, order) {
-  const displayName = buyer.name || `Cliente Nuvemshop #${order.number || order.id}`;
+  const originLabel = order.marketplace === 'ploomes' ? 'Ploomes' : 'Nuvemshop';
+  const displayName = buyer.name || `Cliente ${originLabel} #${order.number || order.id}`;
   const tipoPessoa = buyer.document?.length === 14 ? 'Juridica' : 'Fisica';
-  const email = buyer.email || `nv-${order.id}@importado.azoup.local`;
+  const emailPrefix = order.marketplace === 'ploomes' ? 'pl' : 'nv';
+  const email = buyer.email || `${emailPrefix}-${order.id}@importado.azoup.local`;
 
   const cadastroPayload = {
     cliente_id: tenantId,
@@ -597,9 +600,37 @@ async function createBuyerClient(supabase, tenantId, buyer, order) {
   return cadastroId;
 }
 
-async function resolveBuyerClientId(clienteId, order) {
+async function resolveBuyerClientId(clienteId, order, ctx = null) {
   const supabase = requireSupabaseAdmin();
   const buyer = extractOrderBuyer(order);
+  const integration = ctx?.integration;
+  const isPloomes = integration?.marketplace === 'ploomes' && buyer.externalCustomerId;
+
+  if (isPloomes) {
+    const { findPloomesCustomerMap, savePloomesCustomerMap } = await import('./ploomesSync.js');
+    const mappedId = await findPloomesCustomerMap(clienteId, integration.id, buyer.externalCustomerId);
+    if (mappedId) return mappedId;
+
+    const existingId = await findExistingBuyerClient(supabase, clienteId, buyer);
+    if (existingId) {
+      await savePloomesCustomerMap({
+        clienteId,
+        integracaoId: integration.id,
+        cadastroId: existingId,
+        externalContactId: buyer.externalCustomerId,
+      });
+      return existingId;
+    }
+
+    const createdId = await createBuyerClient(supabase, clienteId, buyer, order);
+    await savePloomesCustomerMap({
+      clienteId,
+      integracaoId: integration.id,
+      cadastroId: createdId,
+      externalContactId: buyer.externalCustomerId,
+    });
+    return createdId;
+  }
 
   const existingId = await findExistingBuyerClient(supabase, clienteId, buyer);
   if (existingId) return existingId;
@@ -620,6 +651,10 @@ function shouldImportOrder(order, integration) {
 }
 
 async function fetchExternalOrder(integration, externalOrderId) {
+  if (integration.marketplace === 'ploomes') {
+    const { getNormalizedPloomesOrder } = await import('./ploomesClient.js');
+    return getNormalizedPloomesOrder(integration.access_token, externalOrderId);
+  }
   if (integration.marketplace === 'tray') {
     if (!isTrayIntegrationEnabled()) {
       throw new Error('Integração Tray temporariamente desabilitada.');
@@ -648,6 +683,10 @@ async function fetchExternalOrder(integration, externalOrderId) {
 }
 
 async function listExternalOrders(integration) {
+  if (integration.marketplace === 'ploomes') {
+    const { listNormalizedPloomesOrders } = await import('./ploomesClient.js');
+    return listNormalizedPloomesOrders(integration.access_token);
+  }
   if (integration.marketplace === 'tray') {
     if (!isTrayIntegrationEnabled()) {
       return [];
@@ -677,11 +716,9 @@ async function listExternalOrders(integration) {
 
 function getOrderMarketplaceMeta(integration) {
   const marketplace = integration?.marketplace || DEFAULT_MARKETPLACE;
-  return {
-    marketplace,
-    label: marketplace === 'tray' ? 'Tray' : 'Nuvemshop',
-    prefix: marketplace === 'tray' ? 'TR' : 'NV',
-  };
+  if (marketplace === 'tray') return { marketplace, label: 'Tray', prefix: 'TR' };
+  if (marketplace === 'ploomes') return { marketplace, label: 'Ploomes', prefix: 'PL' };
+  return { marketplace, label: 'Nuvemshop', prefix: 'NV' };
 }
 
 async function buildVendaItems(order, mapCatalog, supabase) {
@@ -776,7 +813,7 @@ async function importOrderToVenda(clienteId, order, ctx) {
   const orderTotal = parseMoney(order.total) || itemsTotal;
   const frete = parseMoney(order.shipping_cost_customer ?? order.shipping_cost ?? order.shipping);
 
-  const buyerClientId = await resolveBuyerClientId(clienteId, order);
+  const buyerClientId = await resolveBuyerClientId(clienteId, order, ctx);
   const buyer = extractOrderBuyer(order);
   const { customerName, customerEmail } = getOrderCustomerFields(order);
   const externalOrderNumber = String(order.number ?? '');
@@ -952,6 +989,10 @@ async function buildOrderSyncContext(clienteId, integration, options = {}) {
     (existingMapsList.data || []).map((row) => [String(row.external_order_id), row]),
   );
 
+  if (marketplace === 'ploomes') {
+    await attachUnmappedSkuFallbacks(clienteId, mapCatalog);
+  }
+
   return {
     integration,
     mapCatalog,
@@ -959,6 +1000,32 @@ async function buildOrderSyncContext(clienteId, integration, options = {}) {
     empresaId,
     usuarioId: options.usuarioId || null,
   };
+}
+
+async function attachUnmappedSkuFallbacks(clienteId, mapCatalog) {
+  const supabase = requireSupabaseAdmin();
+  const { data: produtos, error } = await supabase
+    .from('produtos')
+    .select('id, nome, sku, produto_cor_tamanho (id, sku_variacao, cor, tamanho)')
+    .eq('cliente_id', clienteId);
+  if (error) throw error;
+
+  const taken = new Set((mapCatalog.rows || []).map((row) => row.produto_cor_tamanho_id).filter(Boolean));
+  for (const produto of produtos || []) {
+    for (const variation of produto.produto_cor_tamanho || []) {
+      if (taken.has(variation.id)) continue;
+      const sku = String(variation.sku_variacao || produto.sku || '').trim().toLowerCase();
+      if (!sku || mapCatalog.bySku.has(sku)) continue;
+      mapCatalog.bySku.set(sku, [{
+        produto_id: produto.id,
+        produto_cor_tamanho_id: variation.id,
+        external_variant_id: null,
+        external_product_id: null,
+        produto_cor_tamanho: variation,
+        produtos: produto,
+      }]);
+    }
+  }
 }
 
 async function processOrderForImport(clienteId, order, ctx) {

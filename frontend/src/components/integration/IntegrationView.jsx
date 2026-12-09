@@ -9,6 +9,7 @@ import { ComparePanel } from './ComparePanel';
 import { ImportPanel } from './ImportPanel';
 
 import { ExportPanel } from './ExportPanel';
+import { PloomesCustomersPanel } from './PloomesCustomersPanel';
 
 import { LojaFilter } from './LojaFilter';
 
@@ -47,6 +48,7 @@ const TABS = [
   { id: 'import', label: 'Puxar do e-commerce', icon: 'import' },
 
   { id: 'export', label: 'Enviar para e-commerce', icon: 'export' },
+  { id: 'customers', label: 'Clientes', icon: 'customers' },
 
 ];
 
@@ -63,6 +65,7 @@ function TabIcon({ type }) {
     case 'import': return <IconDownload {...props} />;
 
     case 'export': return <IconUpload {...props} />;
+    case 'customers': return <IconCompare {...props} />;
 
     default: return null;
 
@@ -216,7 +219,9 @@ export function IntegrationView({ onOpenSettings }) {
 
 
 
-  const tabsWithIcons = TABS.map((tab) => ({
+  const tabsWithIcons = TABS.filter((tab) => (
+    tab.id !== 'customers' || selectedLoja?.marketplace === 'ploomes'
+  )).map((tab) => ({
 
     ...tab,
 
@@ -392,6 +397,13 @@ export function IntegrationView({ onOpenSettings }) {
 
           />
 
+        )}
+
+        {activeTab === 'customers' && (
+          <PloomesCustomersPanel
+            integracaoId={integracaoId}
+            enabled={selectedLoja?.marketplace === 'ploomes'}
+          />
         )}
 
       </div>

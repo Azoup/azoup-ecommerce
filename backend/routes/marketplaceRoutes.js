@@ -20,6 +20,7 @@ import {
   getIntegration,
   updateIntegrationSettings,
   getOrderImportStatusDefinitions,
+  connectPloomes,
 } from '../lib/marketplaceDispatch.js';
 import {
   handleAzoupStockChangedWebhook,
@@ -64,6 +65,11 @@ import {
   linkManualVariationPairs,
   unlinkManualProductLink,
 } from '../lib/marketplaceProductMap.js';
+import {
+  linkPloomesCustomer,
+  listPloomesCustomerLinkOptions,
+  unlinkPloomesCustomer,
+} from '../lib/ploomesSync.js';
 
 const router = Router();
 const FRONTEND_URL = (
@@ -80,6 +86,7 @@ const syncLimiter = rateLimit({
 
 const PROVIDERS = [
   { id: 'nuvemshop', label: 'Nuvemshop', enabled: true },
+  { id: 'ploomes', label: 'Ploomes', enabled: true },
   { id: 'tray', label: 'Tray', enabled: isTrayIntegrationEnabled() },
   { id: 'mercadolivre', label: 'Mercado Livre', enabled: false },
   { id: 'shopify', label: 'Shopify', enabled: false },
@@ -169,6 +176,66 @@ router.get('/tabelas-preco', requireAuth, async (req, res) => {
 
 router.get('/providers', requireAuth, (_req, res) => {
   res.json({ providers: PROVIDERS });
+});
+
+router.post('/ploomes/connect', requireAuth, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const integration = await connectPloomes(req.userData.cliente_id, {
+      nome: body.nome,
+      userKey: body.userKey || body.user_key,
+      tabelaPrecoId: body.tabelaPrecoId || body.tabela_preco_id,
+      pontaEstoqueId: body.pontaEstoqueId || body.ponta_estoque_id,
+      usuarioId: req.userData.id,
+    });
+    res.json({ ok: true, integration });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+router.get('/ploomes/customers', requireAuth, async (req, res) => {
+  try {
+    const integracaoId = readIntegracaoId(req.query);
+    if (!integracaoId) return res.status(400).json({ error: 'integracaoId é obrigatório' });
+    const data = await listPloomesCustomerLinkOptions(
+      req.userData.cliente_id,
+      integracaoId,
+      req.query.q || '',
+    );
+    res.json(data);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+router.post('/ploomes/link-customer', requireAuth, async (req, res) => {
+  try {
+    const integracaoId = readIntegracaoId(req.body);
+    const data = await linkPloomesCustomer({
+      clienteId: req.userData.cliente_id,
+      integracaoId,
+      cadastroId: req.body?.cadastroId,
+      externalContactId: req.body?.externalContactId,
+    });
+    res.json(data);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+router.post('/ploomes/unlink-customer', requireAuth, async (req, res) => {
+  try {
+    const integracaoId = readIntegracaoId(req.body);
+    const data = await unlinkPloomesCustomer({
+      clienteId: req.userData.cliente_id,
+      integracaoId,
+      mapId: req.body?.mapId,
+    });
+    res.json(data);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
 });
 
 router.get('/nuvemshop/oauth-info', requireAuth, (_req, res) => {
@@ -490,6 +557,7 @@ router.post('/nuvemshop/link-variations', requireAuth, async (req, res) => {
       pairs: req.body?.pairs,
       usuarioId: req.userData.id,
       integracaoNome: integration?.nome || integration?.store_name || null,
+      marketplace: integration.marketplace || 'nuvemshop',
     });
     res.json({ ok: true, ...data });
   } catch (err) {
@@ -515,6 +583,7 @@ router.post('/nuvemshop/unlink', requireAuth, async (req, res) => {
       externalProductId: req.body?.externalProductId || null,
       usuarioId: req.userData.id,
       integracaoNome: integration?.nome || integration?.store_name || null,
+      marketplace: integration.marketplace || 'nuvemshop',
     });
     res.json({ ok: true, ...data });
   } catch (err) {

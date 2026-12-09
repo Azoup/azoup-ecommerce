@@ -77,6 +77,7 @@ export function shouldImportTrayOrder(order, integration) {
 }
 
 export function shouldImportMarketplaceOrder(order, integration) {
+  if (integration?.marketplace === 'ploomes') return true;
   if (integration?.marketplace === 'tray') {
     return shouldImportTrayOrder(order, integration);
   }

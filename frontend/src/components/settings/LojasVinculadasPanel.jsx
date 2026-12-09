@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   disconnectIntegration,
   fetchIntegrations,
+  connectPloomesAccount,
   fetchMarketplaceAuthUrl,
   fetchMarketplaceProviders,
   fetchPontasEstoque,
@@ -279,6 +280,7 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
   const [pontas, setPontas] = useState([]);
   const [nome, setNome] = useState('');
   const [storeUrl, setStoreUrl] = useState('');
+  const [userKey, setUserKey] = useState('');
   const [tabelaPrecoId, setTabelaPrecoId] = useState('');
   const [pontaEstoqueId, setPontaEstoqueId] = useState('');
   const [loading, setLoading] = useState(true);
@@ -350,6 +352,10 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
       setError('Informe a URL da loja Tray (ex.: https://sualoja.commercesuite.com.br).');
       return;
     }
+    if (marketplace === 'ploomes' && !userKey.trim()) {
+      setError('Informe a User-Key do Ploomes.');
+      return;
+    }
     if (!tabelaPrecoId || !pontaEstoqueId) {
       setError('Selecione tabela de preço e ponto de estoque.');
       return;
@@ -391,6 +397,21 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
         }
       }
 
+      if (marketplace === 'ploomes') {
+        await connectPloomesAccount({
+          nome: trimmedNome,
+          userKey: userKey.trim(),
+          tabelaPrecoId,
+          pontaEstoqueId,
+        });
+        setNome('');
+        setUserKey('');
+        setSuccess('Ploomes conectado. A loja entrou na cobrança da assinatura.');
+        setAdding(false);
+        await loadData();
+        return;
+      }
+
       const { url } = await fetchMarketplaceAuthUrl({
         marketplace,
         nome: trimmedNome,
@@ -412,7 +433,8 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
     && tabelas.length
     && pontas.length
     && enabledProvider
-    && (marketplace !== 'tray' || storeUrl.trim()),
+    && (marketplace !== 'tray' || storeUrl.trim())
+    && (marketplace !== 'ploomes' || userKey.trim()),
   );
 
   if (loading) {
@@ -462,6 +484,18 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
           <div className="alert alert-info">Este marketplace ainda não está disponível.</div>
         )}
 
+        {marketplace === 'ploomes' && (
+          <FormInput
+            id="nova-loja-ploomes-key"
+            label="User-Key do Ploomes"
+            required
+            type="password"
+            value={userKey}
+            onChange={(e) => setUserKey(e.target.value)}
+            placeholder="Chave do usuário de integração"
+          />
+        )}
+
         {marketplace === 'tray' && (
           <FormInput
             id="nova-loja-tray-url"
@@ -481,7 +515,9 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
               onClick={handleAddLoja}
               disabled={adding || !canAddLoja}
             >
-              {adding ? 'Redirecionando...' : 'Adicionar loja'}
+              {adding
+                ? (marketplace === 'ploomes' ? 'Conectando...' : 'Redirecionando...')
+                : (marketplace === 'ploomes' ? 'Conectar Ploomes' : 'Adicionar loja')}
             </button>
           </div>
         )}

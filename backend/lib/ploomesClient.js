@@ -1,0 +1,272 @@
+const PLOOMES_API = 'https://api2.ploomes.com';
+
+function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+export async function ploomesRequest(userKey, path, { method = 'GET', query, body } = {}) {
+  const key = String(userKey || '').trim();
+  if (!key) throw httpError(400, 'Informe a User-Key do Ploomes.');
+
+  const url = new URL(`${PLOOMES_API}/${String(path).replace(/^\//, '')}`);
+  if (query) {
+    for (const [name, value] of Object.entries(query)) {
+      if (value == null || value === '') continue;
+      url.searchParams.set(name, String(value));
+    }
+  }
+
+  let response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: {
+        'User-Key': key,
+        Accept: 'application/json',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (err) {
+    throw httpError(502, `Falha de rede ao chamar o Ploomes: ${err.message}`);
+  }
+
+  const text = await response.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { error: text };
+  }
+
+  if (!response.ok) {
+    const message = data?.error?.message || data?.message || data?.error || text || `Ploomes HTTP ${response.status}`;
+    throw httpError(response.status === 401 ? 401 : 502, `Ploomes recusou a chamada: ${message}`);
+  }
+
+  return data;
+}
+
+export async function listPloomes(userKey, entity, {
+  filter,
+  select,
+  orderby,
+  top = 50,
+  maxPages = 10,
+} = {}) {
+  const rows = [];
+  for (let page = 0; page < maxPages; page += 1) {
+    const data = await ploomesRequest(userKey, entity, {
+      query: {
+        $top: top,
+        $skip: page * top,
+        $filter: filter,
+        $select: select,
+        $orderby: orderby,
+      },
+    });
+    const value = Array.isArray(data?.value) ? data.value : [];
+    rows.push(...value);
+    if (value.length < top) break;
+  }
+  return rows;
+}
+
+export async function validatePloomesKey(userKey) {
+  await ploomesRequest(userKey, 'Products', { query: { $top: 1, $select: 'Id' } });
+  try {
+    const data = await ploomesRequest(userKey, 'Account', { query: { $top: 1, $select: 'Id,Name' } });
+    const account = data?.value?.[0];
+    if (account?.Id) {
+      return { storeId: String(account.Id), storeName: account.Name || 'Ploomes' };
+    }
+  } catch {
+    // A chave já foi validada em Products. Sem Account, uma conexão por tenant.
+  }
+  return { storeId: 'ploomes', storeName: 'Ploomes' };
+}
+
+function digits(value) {
+  const only = String(value || '').replace(/\D/g, '');
+  return only.length === 11 || only.length === 14 ? only : null;
+}
+
+function contactDocument(contact) {
+  return digits(contact?.CNPJ) || digits(contact?.CPF) || digits(contact?.Register);
+}
+
+function contactPhone(contact) {
+  const raw = contact?.Phone || contact?.Phones?.[0]?.PhoneNumber || contact?.Phones?.[0]?.SearchPhoneNumber;
+  return raw || null;
+}
+
+export function normalizePloomesContact(contact) {
+  if (!contact?.Id) return null;
+  return {
+    id: String(contact.Id),
+    name: contact.Name || contact.LegalName || `Contato ${contact.Id}`,
+    email: contact.Email || null,
+    phone: contactPhone(contact),
+    document: contactDocument(contact),
+    address: {
+      cep: contact.ZipCode || null,
+      rua: contact.StreetAddress || null,
+      numero: contact.StreetAddressNumber || null,
+      bairro: contact.Neighborhood || null,
+      cidade: contact.City || null,
+      estado: contact.State || null,
+    },
+  };
+}
+
+async function listByIdsSafe(userKey, entity, ids, select) {
+  try {
+    return await listByIds(userKey, entity, ids, select);
+  } catch (err) {
+    if (!select) throw err;
+    return listByIds(userKey, entity, ids, null);
+  }
+}
+
+async function listByIds(userKey, entity, ids, select) {
+  const unique = [...new Set(ids.map((id) => String(id)).filter(Boolean))];
+  const rows = [];
+  for (let index = 0; index < unique.length; index += 15) {
+    const chunk = unique.slice(index, index + 15);
+    const filter = chunk.map((id) => `Id eq ${id}`).join(' or ');
+    const page = await listPloomes(userKey, entity, { filter, select, top: 50, maxPages: 1 });
+    rows.push(...page);
+  }
+  return rows;
+}
+
+export async function listPloomesSafe(userKey, entity, options) {
+  try {
+    return await listPloomes(userKey, entity, options);
+  } catch (err) {
+    if (!options?.select) throw err;
+    const { select, ...rest } = options;
+    return listPloomes(userKey, entity, rest);
+  }
+}
+
+export async function listPloomesProducts(userKey) {
+  return listPloomesSafe(userKey, 'Products', {
+    select: 'Id,Name,Code,UnitPrice',
+    orderby: 'Name',
+    top: 50,
+    maxPages: 20,
+  });
+}
+
+export async function listNormalizedPloomesOrders(userKey) {
+  const orders = await listPloomesSafe(userKey, 'Orders', {
+    select: 'Id,OrderNumber,Date,CreateDate,ContactId,ContactName,Amount,Discount',
+    orderby: 'Id desc',
+    top: 50,
+    maxPages: 5,
+  });
+  if (!orders.length) return [];
+
+  const orderIds = orders.map((order) => order.Id);
+  const lines = [];
+  for (let index = 0; index < orderIds.length; index += 15) {
+    const chunk = orderIds.slice(index, index + 15);
+    const filter = chunk.map((id) => `OrderId eq ${id}`).join(' or ');
+    const page = await listPloomesSafe(userKey, 'Orders@Products', {
+      filter,
+      select: 'Id,OrderId,ProductId,ProductName,Quantity,UnitPrice,Total,Discount',
+      top: 100,
+      maxPages: 5,
+    });
+    lines.push(...page);
+  }
+
+  const productIds = lines.map((line) => line.ProductId).filter(Boolean);
+  const products = await listByIdsSafe(userKey, 'Products', productIds, 'Id,Name,Code,UnitPrice');
+  const productById = new Map(products.map((product) => [String(product.Id), product]));
+
+  const contactIds = orders.map((order) => order.ContactId).filter(Boolean);
+  const contacts = await listByIdsSafe(
+    userKey,
+    'Contacts',
+    contactIds,
+    'Id,Name,LegalName,Email,CNPJ,CPF,Register,ZipCode,StreetAddress,StreetAddressNumber,Neighborhood,City,State',
+  );
+  const contactById = new Map(contacts.map((contact) => [String(contact.Id), normalizePloomesContact(contact)]));
+
+  const linesByOrder = new Map();
+  for (const line of lines) {
+    const key = String(line.OrderId);
+    if (!linesByOrder.has(key)) linesByOrder.set(key, []);
+    linesByOrder.get(key).push(line);
+  }
+
+  return orders.map((order) => {
+    const contact = contactById.get(String(order.ContactId)) || null;
+    const orderLines = linesByOrder.get(String(order.Id)) || [];
+    return {
+      id: order.Id,
+      number: order.OrderNumber ?? order.Id,
+      created_at: order.Date || order.CreateDate || null,
+      status: 'open',
+      payment_status: 'paid',
+      total: order.Amount,
+      shipping: 0,
+      marketplace: 'ploomes',
+      contact_name: contact?.name || order.ContactName || '',
+      contact_email: contact?.email || null,
+      contact_phone: contact?.phone || null,
+      contact_identification: contact?.document || null,
+      billing_name: contact?.name || order.ContactName || '',
+      billing_address: contact?.address?.rua || null,
+      billing_number: contact?.address?.numero || null,
+      billing_zipcode: contact?.address?.cep || null,
+      billing_locality: contact?.address?.bairro || null,
+      billing_city: contact?.address?.cidade || null,
+      billing_province: contact?.address?.estado || null,
+      customer: {
+        id: contact?.id || (order.ContactId != null ? String(order.ContactId) : null),
+        name: contact?.name || order.ContactName || '',
+        email: contact?.email || null,
+        phone: contact?.phone || null,
+        identification: contact?.document || null,
+      },
+      products: orderLines.map((line) => {
+        const product = productById.get(String(line.ProductId));
+        const productId = line.ProductId != null ? String(line.ProductId) : '';
+        return {
+          product_id: productId,
+          variant_id: productId,
+          name: line.ProductName || product?.Name || 'Item',
+          sku: product?.Code || '',
+          quantity: line.Quantity,
+          price: line.UnitPrice,
+        };
+      }),
+    };
+  });
+}
+
+export async function getNormalizedPloomesOrder(userKey, orderId) {
+  const orders = await listNormalizedPloomesOrders(userKey);
+  const found = orders.find((order) => String(order.id) === String(orderId));
+  if (!found) throw httpError(404, 'Pedido não encontrado no Ploomes.');
+  return found;
+}
+
+export async function createPloomesProduct(userKey, { name, code, price }) {
+  const data = await ploomesRequest(userKey, 'Products', {
+    method: 'POST',
+    body: {
+      Name: name,
+      Code: code || null,
+      UnitPrice: Number(price) || 0,
+    },
+  });
+  const created = data?.value?.[0] || data;
+  if (!created?.Id) throw httpError(502, 'O Ploomes não devolveu o produto criado.');
+  return created;
+}
