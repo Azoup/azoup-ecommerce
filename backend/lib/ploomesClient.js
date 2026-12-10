@@ -53,6 +53,7 @@ export async function listPloomes(userKey, entity, {
   filter,
   select,
   orderby,
+  expand,
   top = 50,
   maxPages = 10,
 } = {}) {
@@ -65,6 +66,7 @@ export async function listPloomes(userKey, entity, {
         $filter: filter,
         $select: select,
         $orderby: orderby,
+        $expand: expand,
       },
     });
     const value = Array.isArray(data?.value) ? data.value : [];
@@ -91,6 +93,16 @@ export async function validatePloomesKey(userKey) {
 function digits(value) {
   const only = String(value || '').replace(/\D/g, '');
   return only.length === 11 || only.length === 14 ? only : null;
+}
+
+function cnpjDigits(value) {
+  const only = String(value || '').replace(/\D/g, '');
+  return only.length === 14 ? only : null;
+}
+
+function cleanLabel(value) {
+  const text = String(value || '').trim();
+  return text || null;
 }
 
 function contactDocument(contact) {
@@ -253,13 +265,102 @@ async function listOrderSections(userKey, orderIds) {
   return rows;
 }
 
-export async function listNormalizedPloomesOrders(userKey) {
-  const orders = await listPloomesSafe(userKey, 'Orders', {
+function pickCarrierField(fields) {
+  const matches = (fields || []).filter((field) => /transportadora/i.test(String(field?.Name || '')));
+  return matches.find((field) => Number(field.TypeId) === 7)
+    || matches.find((field) => Number(field.TypeId) === 12)
+    || matches.find((field) => Number(field.TypeId) === 1)
+    || matches[0]
+    || null;
+}
+
+function carrierProperty(order, fieldKey) {
+  const props = Array.isArray(order?.OtherProperties) ? order.OtherProperties : [];
+  return props.find((prop) => prop?.FieldKey === fieldKey) || null;
+}
+
+async function listOrdersForImport(userKey) {
+  const base = {
     select: ORDER_SELECT,
     orderby: 'Id desc',
     top: 50,
     maxPages: 5,
-  });
+  };
+  try {
+    return await listPloomesSafe(userKey, 'Orders', {
+      ...base,
+      expand: 'OtherProperties',
+    });
+  } catch {
+    return listPloomesSafe(userKey, 'Orders', base);
+  }
+}
+
+async function resolveOrderCarriers(userKey, orders) {
+  const empty = new Map();
+  if (!orders.length) return empty;
+  let field = null;
+  try {
+    const fields = await listPloomesSafe(userKey, 'Fields', {
+      filter: 'EntityId eq 4',
+      select: 'Id,Key,Name,TypeId,OptionsTableId,Dynamic',
+      top: 100,
+      maxPages: 5,
+    });
+    field = pickCarrierField(fields);
+  } catch {
+    return empty;
+  }
+  if (!field?.Key) return empty;
+
+  const typeId = Number(field.TypeId);
+  const resolved = new Map();
+  if (typeId === 7) {
+    const optionIds = [];
+    for (const order of orders) {
+      const prop = carrierProperty(order, field.Key);
+      const optionId = prop?.IntegerValue ?? prop?.ObjectValueId;
+      if (optionId != null && optionId !== '') optionIds.push(optionId);
+    }
+    let options = [];
+    try {
+      options = await listByIdsSafe(
+        userKey,
+        'Fields@OptionsTables@Options',
+        optionIds,
+        'Id,Name,ExternalKey',
+      );
+    } catch {
+      options = [];
+    }
+    const optionById = new Map(options.map((option) => [String(option.Id), option]));
+    for (const order of orders) {
+      const prop = carrierProperty(order, field.Key);
+      const optionId = prop?.IntegerValue ?? prop?.ObjectValueId;
+      const option = optionId != null ? optionById.get(String(optionId)) : null;
+      const name = cleanLabel(option?.Name || prop?.ObjectValueName);
+      const document = cnpjDigits(option?.ExternalKey)
+        || cnpjDigits(prop?.StringValue)
+        || cnpjDigits(name);
+      resolved.set(String(order.Id), { carrier_document: document, carrier_name: name });
+    }
+    return resolved;
+  }
+
+  for (const order of orders) {
+    const prop = carrierProperty(order, field.Key);
+    const raw = prop?.StringValue || prop?.BigStringValue || prop?.ObjectValueName || null;
+    const document = cnpjDigits(raw);
+    resolved.set(String(order.Id), {
+      carrier_document: document,
+      carrier_name: document ? null : cleanLabel(raw),
+    });
+  }
+  return resolved;
+}
+
+export async function listNormalizedPloomesOrders(userKey) {
+  const orders = await listOrdersForImport(userKey);
   if (!orders.length) return [];
 
   const orderIds = orders.map((order) => order.Id);
@@ -304,11 +405,14 @@ export async function listNormalizedPloomesOrders(userKey) {
     sectionsByOrder.get(key).push(section);
   }
 
+  const carriersByOrder = await resolveOrderCarriers(userKey, orders);
+
   return orders.map((order) => {
     const contact = contactById.get(String(order.ContactId)) || null;
     const orderLines = linesByOrder.get(String(order.Id)) || [];
     const html = collectOrderHtml(order, sectionsByOrder.get(String(order.Id)));
     const notesText = htmlToText(html);
+    const carrier = carriersByOrder.get(String(order.Id)) || {};
     return {
       id: order.Id,
       number: order.OrderNumber ?? order.Id,
@@ -323,6 +427,8 @@ export async function listNormalizedPloomesOrders(userKey) {
       internal_comments: htmlToText(order.InternalComments),
       notes_text: notesText,
       image_urls: extractHtmlImageUrls(html),
+      carrier_document: carrier.carrier_document || null,
+      carrier_name: carrier.carrier_name || null,
       marketplace: 'ploomes',
       contact_name: contact?.name || order.ContactName || '',
       contact_email: contact?.email || null,

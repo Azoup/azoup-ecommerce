@@ -33,6 +33,43 @@ function parseMoney(value) {
   return Number.isFinite(num) ? num : 0;
 }
 
+function clipText(value, max) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  return text.slice(0, max);
+}
+
+function formatCnpj(digits) {
+  const raw = String(digits || '').replace(/\D/g, '');
+  if (raw.length !== 14) return raw;
+  return `${raw.slice(0, 2)}.${raw.slice(2, 5)}.${raw.slice(5, 8)}/${raw.slice(8, 12)}-${raw.slice(12)}`;
+}
+
+async function loadActiveCarriers(supabase, clienteId, ctx) {
+  if (ctx.carriersLoaded) return ctx.carriers || [];
+  ctx.carriersLoaded = true;
+  const { data, error } = await supabase
+    .from('venda_transportadoras')
+    .select('transportadora_cnpj, transportadora_razao_social, transportadora_ie, transportadora_uf, ativo')
+    .eq('cliente_id', clienteId)
+    .eq('ativo', true);
+  if (error) {
+    if (/venda_transportadoras|does not exist|relation|schema cache/i.test(String(error.message || ''))) {
+      ctx.carriers = [];
+      return ctx.carriers;
+    }
+    throw error;
+  }
+  ctx.carriers = data || [];
+  return ctx.carriers;
+}
+
+function matchCarrierByCnpj(carriers, cnpj) {
+  const target = String(cnpj || '').replace(/\D/g, '');
+  if (target.length !== 14) return null;
+  return (carriers || []).find((row) => String(row.transportadora_cnpj || '').replace(/\D/g, '') === target) || null;
+}
+
 function parseOrderDate(order) {
   const raw = order.created_at || order.updated_at;
   if (!raw) return null;
@@ -843,6 +880,24 @@ async function importOrderToVenda(clienteId, order, ctx) {
     if (notes.length) observacao += `\n${notes.join('\n')}`;
   }
 
+  let carrierFields = {};
+  if (isPloomes && order.carrier_document) {
+    const carriers = await loadActiveCarriers(supabase, clienteId, ctx);
+    const carrier = matchCarrierByCnpj(carriers, order.carrier_document);
+    if (carrier) {
+      carrierFields = {
+        transportadora_cnpj: clipText(carrier.transportadora_cnpj, 18),
+        transportadora_razao_social: clipText(carrier.transportadora_razao_social, 120),
+        transportadora_ie: clipText(carrier.transportadora_ie, 20),
+        transportadora_uf: clipText(String(carrier.transportadora_uf || '').toUpperCase(), 2),
+      };
+    } else {
+      observacao += `\nTransportadora CNPJ ${formatCnpj(order.carrier_document)} não está cadastrada no Azoup.`;
+    }
+  } else if (isPloomes && String(order.carrier_name || '').trim()) {
+    observacao += `\nA transportadora "${String(order.carrier_name).trim()}" veio sem CNPJ no Ploomes.`;
+  }
+
   const vendaPayload = {
     cliente_id_tenant: clienteId,
     empresa_id: ctx.empresaId,
@@ -855,6 +910,7 @@ async function importOrderToVenda(clienteId, order, ctx) {
     desconto_valor: desconto,
     ...(desconto > 0 ? { desconto_tipo: 'valor' } : {}),
     ...(isPloomes && order.delivery_date ? { prazo_entrega: order.delivery_date } : {}),
+    ...carrierFields,
     observacao,
     vendedor_id: ctx.usuarioId || null,
     tabela_preco_id: ctx.integration?.tabela_preco_id || null,
