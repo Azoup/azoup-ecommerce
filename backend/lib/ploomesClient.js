@@ -161,9 +161,101 @@ export async function listPloomesProducts(userKey) {
   });
 }
 
+const ORDER_SELECT = [
+  'Id',
+  'OrderNumber',
+  'Date',
+  'CreateDate',
+  'ContactId',
+  'ContactName',
+  'Amount',
+  'Discount',
+  'Description',
+  'InternalComments',
+  'BodySourceCode',
+  'HeaderSourceCode',
+  'FooterSourceCode',
+  'CoverSourceCode',
+  'Freight',
+  'DeliveryDate',
+].join(',');
+
+function htmlToText(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractHtmlImageUrls(html) {
+  const urls = [];
+  const re = /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
+  let match = re.exec(String(html || ''));
+  while (match) {
+    const src = String(match[1] || '').trim();
+    if (/^https?:\/\//i.test(src)) urls.push(src);
+    match = re.exec(String(html || ''));
+  }
+  return [...new Set(urls)];
+}
+
+function readMoneyField(order, keys) {
+  for (const key of keys) {
+    const value = Number(order?.[key]);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+  return 0;
+}
+
+function readDeliveryDate(order) {
+  const raw = order?.DeliveryDate || order?.ForecastDate || order?.Deadline || null;
+  if (!raw) return null;
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return String(raw);
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  return `${day}/${month}/${date.getUTCFullYear()}`;
+}
+
+function collectOrderHtml(order, sections) {
+  return [
+    order?.BodySourceCode,
+    order?.HeaderSourceCode,
+    order?.FooterSourceCode,
+    order?.CoverSourceCode,
+    ...(sections || []).map((section) => section?.BodySourceCode || section?.Description),
+  ].filter(Boolean).join('\n');
+}
+
+async function listOrderSections(userKey, orderIds) {
+  const rows = [];
+  try {
+    for (let index = 0; index < orderIds.length; index += 10) {
+      const chunk = orderIds.slice(index, index + 10);
+      const filter = chunk.map((id) => `OrderId eq ${id}`).join(' or ');
+      const page = await listPloomesSafe(userKey, 'Orders@Sections', {
+        filter,
+        select: 'Id,OrderId,BodySourceCode',
+        top: 50,
+        maxPages: 3,
+      });
+      rows.push(...page);
+    }
+  } catch {
+    return [];
+  }
+  return rows;
+}
+
 export async function listNormalizedPloomesOrders(userKey) {
   const orders = await listPloomesSafe(userKey, 'Orders', {
-    select: 'Id,OrderNumber,Date,CreateDate,ContactId,ContactName,Amount,Discount',
+    select: ORDER_SELECT,
     orderby: 'Id desc',
     top: 50,
     maxPages: 5,
@@ -204,9 +296,19 @@ export async function listNormalizedPloomesOrders(userKey) {
     linesByOrder.get(key).push(line);
   }
 
+  const sections = await listOrderSections(userKey, orderIds);
+  const sectionsByOrder = new Map();
+  for (const section of sections) {
+    const key = String(section.OrderId);
+    if (!sectionsByOrder.has(key)) sectionsByOrder.set(key, []);
+    sectionsByOrder.get(key).push(section);
+  }
+
   return orders.map((order) => {
     const contact = contactById.get(String(order.ContactId)) || null;
     const orderLines = linesByOrder.get(String(order.Id)) || [];
+    const html = collectOrderHtml(order, sectionsByOrder.get(String(order.Id)));
+    const notesText = htmlToText(html);
     return {
       id: order.Id,
       number: order.OrderNumber ?? order.Id,
@@ -214,7 +316,13 @@ export async function listNormalizedPloomesOrders(userKey) {
       status: 'open',
       payment_status: 'paid',
       total: order.Amount,
-      shipping: 0,
+      discount: Number(order.Discount) || 0,
+      shipping: readMoneyField(order, ['Freight', 'FreightValue', 'Shipping', 'ShippingCost']),
+      delivery_date: readDeliveryDate(order),
+      description: htmlToText(order.Description),
+      internal_comments: htmlToText(order.InternalComments),
+      notes_text: notesText,
+      image_urls: extractHtmlImageUrls(html),
       marketplace: 'ploomes',
       contact_name: contact?.name || order.ContactName || '',
       contact_email: contact?.email || null,

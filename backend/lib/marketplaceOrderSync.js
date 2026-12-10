@@ -811,7 +811,11 @@ async function importOrderToVenda(clienteId, order, ctx) {
   const { items, unmapped } = await buildVendaItems(order, ctx.mapCatalog, supabase);
   const itemsTotal = items.reduce((sum, item) => sum + item.valor_total, 0);
   const orderTotal = parseMoney(order.total) || itemsTotal;
-  const frete = parseMoney(order.shipping_cost_customer ?? order.shipping_cost ?? order.shipping);
+  const isPloomes = (ctx.integration?.marketplace || DEFAULT_MARKETPLACE) === 'ploomes';
+  const frete = isPloomes
+    ? parseMoney(order.shipping)
+    : parseMoney(order.shipping_cost_customer ?? order.shipping_cost ?? order.shipping);
+  const desconto = isPloomes ? parseMoney(order.discount) : 0;
 
   const buyerClientId = await resolveBuyerClientId(clienteId, order, ctx);
   const buyer = extractOrderBuyer(order);
@@ -832,6 +836,12 @@ async function importOrderToVenda(clienteId, order, ctx) {
   if (unmapped.length) {
     observacao += ` · Itens não vinculados: ${unmapped.join(', ')}`;
   }
+  if (isPloomes) {
+    const notes = [order.description, order.internal_comments, order.notes_text]
+      .map((text) => String(text || '').trim())
+      .filter(Boolean);
+    if (notes.length) observacao += `\n${notes.join('\n')}`;
+  }
 
   const vendaPayload = {
     cliente_id_tenant: clienteId,
@@ -842,7 +852,9 @@ async function importOrderToVenda(clienteId, order, ctx) {
     codigo_pedido: `${orderPrefix}-${externalOrderNumber || externalOrderId}`,
     valor_total: orderTotal,
     frete,
-    desconto_valor: 0,
+    desconto_valor: desconto,
+    ...(desconto > 0 ? { desconto_tipo: 'valor' } : {}),
+    ...(isPloomes && order.delivery_date ? { prazo_entrega: order.delivery_date } : {}),
     observacao,
     vendedor_id: ctx.usuarioId || null,
     tabela_preco_id: ctx.integration?.tabela_preco_id || null,
@@ -873,6 +885,19 @@ async function importOrderToVenda(clienteId, order, ctx) {
   if (itemsError) {
     await supabase.from('venda').delete().eq('id', venda.id);
     throw itemsError;
+  }
+
+  if (isPloomes && order.image_urls?.length) {
+    const { attachPloomesSaleImages } = await import('./ploomesSaleImages.js');
+    const images = await attachPloomesSaleImages({
+      clienteId,
+      vendaId: venda.id,
+      urls: order.image_urls,
+    });
+    if (images.failed > 0) {
+      observacao += `\n${images.failed} imagem(ns) das observações não foram anexadas.`;
+      await supabase.from('venda').update({ observacao }).eq('id', venda.id);
+    }
   }
 
   const map = await upsertOrderMap(clienteId, {
