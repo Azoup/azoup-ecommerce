@@ -215,7 +215,7 @@ export function IntegrationView({ onOpenSettings }) {
 
     loadCompare();
 
-  }, [userData, integracaoId, activeTab, loadCompare, statusLoading, lojas]);
+  }, [userData, integracaoId, loadCompare, statusLoading, lojas]);
 
 
 

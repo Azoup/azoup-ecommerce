@@ -56,28 +56,27 @@ export async function attachPloomesSaleImages({ clienteId, vendaId, urls = [] })
 
   const r2 = loadR2();
   const supabase = requireSupabaseAdmin();
-  const rows = [];
-  let failed = 0;
-
-  for (let index = 0; index < unique.length; index += 1) {
+  const stored = await Promise.all(unique.map(async (url, index) => {
     try {
       const urlImagem = await storeImage(r2, {
         clienteId,
         vendaId,
-        url: unique[index],
+        url,
         index,
       });
-      rows.push({
+      return {
         venda_id: vendaId,
         cliente_id_tenant: clienteId,
         url_imagem: urlImagem,
         ordem: index,
-      });
+      };
     } catch (err) {
-      failed += 1;
       console.warn('[ploomes] imagem da observação não anexada:', err.message);
+      return null;
     }
-  }
+  }));
+  const rows = stored.filter(Boolean);
+  const failed = unique.length - rows.length;
 
   if (rows.length) {
     const { error } = await supabase.from('venda_imagem_externa').insert(rows);

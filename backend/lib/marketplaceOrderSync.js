@@ -1070,10 +1070,6 @@ async function buildOrderSyncContext(clienteId, integration, options = {}) {
     (existingMapsList.data || []).map((row) => [String(row.external_order_id), row]),
   );
 
-  if (marketplace === 'ploomes') {
-    await attachUnmappedSkuFallbacks(clienteId, mapCatalog);
-  }
-
   return {
     integration,
     mapCatalog,
@@ -1083,28 +1079,62 @@ async function buildOrderSyncContext(clienteId, integration, options = {}) {
   };
 }
 
-async function attachUnmappedSkuFallbacks(clienteId, mapCatalog) {
-  const supabase = requireSupabaseAdmin();
-  const { data: produtos, error } = await supabase
-    .from('produtos')
-    .select('id, nome, sku, produto_cor_tamanho (id, sku_variacao, cor, tamanho)')
-    .eq('cliente_id', clienteId);
-  if (error) throw error;
+function rememberSkuFallback(mapCatalog, taken, variation, produto) {
+  if (!variation || taken.has(variation.id)) return;
+  const sku = String(variation.sku_variacao || produto?.sku || '').trim().toLowerCase();
+  if (!sku || mapCatalog.bySku.has(sku)) return;
+  mapCatalog.bySku.set(sku, [{
+    produto_id: produto.id,
+    produto_cor_tamanho_id: variation.id,
+    external_variant_id: null,
+    external_product_id: null,
+    produto_cor_tamanho: variation,
+    produtos: produto,
+  }]);
+}
 
+async function attachUnmappedSkuFallbacks(clienteId, mapCatalog, orders) {
+  const needed = [];
+  const seen = new Set();
+  for (const order of orders || []) {
+    for (const item of order.products || []) {
+      const sku = String(item.sku || '').trim();
+      const key = sku.toLowerCase();
+      if (!sku || seen.has(key) || mapCatalog.bySku.has(key)) continue;
+      seen.add(key);
+      needed.push(sku);
+    }
+  }
+  if (!needed.length) return;
+
+  const supabase = requireSupabaseAdmin();
   const taken = new Set((mapCatalog.rows || []).map((row) => row.produto_cor_tamanho_id).filter(Boolean));
-  for (const produto of produtos || []) {
-    for (const variation of produto.produto_cor_tamanho || []) {
-      if (taken.has(variation.id)) continue;
-      const sku = String(variation.sku_variacao || produto.sku || '').trim().toLowerCase();
-      if (!sku || mapCatalog.bySku.has(sku)) continue;
-      mapCatalog.bySku.set(sku, [{
-        produto_id: produto.id,
-        produto_cor_tamanho_id: variation.id,
-        external_variant_id: null,
-        external_product_id: null,
-        produto_cor_tamanho: variation,
-        produtos: produto,
-      }]);
+  for (let index = 0; index < needed.length; index += 40) {
+    const chunk = needed.slice(index, index + 40);
+    const { data: produtos, error } = await supabase
+      .from('produtos')
+      .select('id, nome, sku, produto_cor_tamanho (id, sku_variacao, cor, tamanho)')
+      .eq('cliente_id', clienteId)
+      .in('sku', chunk);
+    if (error) throw error;
+
+    const { data: byVariation, error: variationError } = await supabase
+      .from('produtos')
+      .select('id, nome, sku, produto_cor_tamanho!inner (id, sku_variacao, cor, tamanho)')
+      .eq('cliente_id', clienteId)
+      .in('produto_cor_tamanho.sku_variacao', chunk);
+    if (variationError) throw variationError;
+
+    for (const produto of produtos || []) {
+      for (const variation of produto.produto_cor_tamanho || []) {
+        if (String(variation.sku_variacao || '').trim()) continue;
+        rememberSkuFallback(mapCatalog, taken, variation, produto);
+      }
+    }
+    for (const produto of byVariation || []) {
+      for (const variation of produto.produto_cor_tamanho || []) {
+        rememberSkuFallback(mapCatalog, taken, variation, produto);
+      }
     }
   }
 }
@@ -1206,6 +1236,9 @@ async function syncOrdersForIntegration(clienteId, integrationRow, options = {})
 
   const ctx = await buildOrderSyncContext(clienteId, integration, options);
   const externalOrders = await listExternalOrders(integration);
+  if ((integration.marketplace || DEFAULT_MARKETPLACE) === 'ploomes') {
+    await attachUnmappedSkuFallbacks(clienteId, ctx.mapCatalog, externalOrders);
+  }
 
   const summary = { imported: 0, skipped: 0, errors: 0, waiting: 0 };
   const orders = [];

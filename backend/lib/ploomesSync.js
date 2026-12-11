@@ -235,18 +235,22 @@ function compareRow(status, map, azoup, ploomes) {
 
 export async function comparePloomesCatalog(clienteId, options = {}) {
   const integration = await requirePloomesIntegration(clienteId, options.integracaoId);
-  const products = await listPloomesProducts(integration.access_token);
+  const [products, catalog] = await Promise.all([
+    listPloomesProducts(integration.access_token),
+    loadConfecVariations(
+      clienteId,
+      integration.id,
+      integration.tabela_preco_id,
+    ),
+  ]);
   const ploomesRows = products.map((product) => ({
     id: String(product.Id),
     name: product.Name || `Produto ${product.Id}`,
     code: product.Code || '',
     price: product.UnitPrice ?? null,
   }));
-  const { rows, mapByExternal } = await loadConfecVariations(
-    clienteId,
-    integration.id,
-    integration.tabela_preco_id,
-  );
+  const ploomesById = new Map(ploomesRows.map((product) => [product.id, product]));
+  const { rows, mapByExternal } = catalog;
 
   const usedConfec = new Set();
   const usedPloomes = new Set();
@@ -254,7 +258,7 @@ export async function comparePloomesCatalog(clienteId, options = {}) {
 
   for (const row of rows) {
     if (!row.map) continue;
-    const ploomes = ploomesRows.find((product) => product.id === String(row.map.external_variant_id));
+    const ploomes = ploomesById.get(String(row.map.external_variant_id)) || null;
     usedConfec.add(row.produto_cor_tamanho_id);
     if (ploomes) usedPloomes.add(ploomes.id);
     items.push(compareRow(ploomes ? 'linked' : 'only_azoup', row.map, row, ploomes || null));

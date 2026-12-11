@@ -142,16 +142,36 @@ async function listByIdsSafe(userKey, entity, ids, select) {
   }
 }
 
+async function mapPool(items, limit, fn) {
+  if (!items.length) return [];
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const current = cursor;
+      cursor += 1;
+      results[current] = await fn(items[current]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function chunkList(items, size) {
+  const chunks = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
+
 async function listByIds(userKey, entity, ids, select) {
   const unique = [...new Set(ids.map((id) => String(id)).filter(Boolean))];
-  const rows = [];
-  for (let index = 0; index < unique.length; index += 15) {
-    const chunk = unique.slice(index, index + 15);
+  const pages = await mapPool(chunkList(unique, 15), 4, (chunk) => {
     const filter = chunk.map((id) => `Id eq ${id}`).join(' or ');
-    const page = await listPloomes(userKey, entity, { filter, select, top: 50, maxPages: 1 });
-    rows.push(...page);
-  }
-  return rows;
+    return listPloomes(userKey, entity, { filter, select, top: 50, maxPages: 1 });
+  });
+  return pages.flat();
 }
 
 export async function listPloomesSafe(userKey, entity, options) {
@@ -168,8 +188,8 @@ export async function listPloomesProducts(userKey) {
   return listPloomesSafe(userKey, 'Products', {
     select: 'Id,Name,Code,UnitPrice',
     orderby: 'Name',
-    top: 50,
-    maxPages: 20,
+    top: 100,
+    maxPages: 10,
   });
 }
 
@@ -246,23 +266,33 @@ function collectOrderHtml(order, sections) {
 }
 
 async function listOrderSections(userKey, orderIds) {
-  const rows = [];
   try {
-    for (let index = 0; index < orderIds.length; index += 10) {
-      const chunk = orderIds.slice(index, index + 10);
+    const pages = await mapPool(chunkList(orderIds, 10), 4, (chunk) => {
       const filter = chunk.map((id) => `OrderId eq ${id}`).join(' or ');
-      const page = await listPloomesSafe(userKey, 'Orders@Sections', {
+      return listPloomesSafe(userKey, 'Orders@Sections', {
         filter,
         select: 'Id,OrderId,BodySourceCode',
         top: 50,
         maxPages: 3,
       });
-      rows.push(...page);
-    }
+    });
+    return pages.flat();
   } catch {
     return [];
   }
-  return rows;
+}
+
+async function listOrderLines(userKey, orderIds) {
+  const pages = await mapPool(chunkList(orderIds, 15), 4, (chunk) => {
+    const filter = chunk.map((id) => `OrderId eq ${id}`).join(' or ');
+    return listPloomesSafe(userKey, 'Orders@Products', {
+      filter,
+      select: 'Id,OrderId,ProductId,ProductName,Quantity,UnitPrice,Total,Discount',
+      top: 100,
+      maxPages: 5,
+    });
+  });
+  return pages.flat();
 }
 
 function pickCarrierField(fields) {
@@ -296,18 +326,29 @@ async function listOrdersForImport(userKey) {
   }
 }
 
+const carrierFieldCache = new Map();
+const CARRIER_FIELD_TTL_MS = 10 * 60 * 1000;
+
+async function loadCarrierField(userKey) {
+  const cached = carrierFieldCache.get(userKey);
+  if (cached && Date.now() - cached.at < CARRIER_FIELD_TTL_MS) return cached.field;
+  const fields = await listPloomesSafe(userKey, 'Fields', {
+    filter: 'EntityId eq 4',
+    select: 'Id,Key,Name,TypeId,OptionsTableId,Dynamic',
+    top: 100,
+    maxPages: 5,
+  });
+  const field = pickCarrierField(fields);
+  carrierFieldCache.set(userKey, { at: Date.now(), field });
+  return field;
+}
+
 async function resolveOrderCarriers(userKey, orders) {
   const empty = new Map();
   if (!orders.length) return empty;
   let field = null;
   try {
-    const fields = await listPloomesSafe(userKey, 'Fields', {
-      filter: 'EntityId eq 4',
-      select: 'Id,Key,Name,TypeId,OptionsTableId,Dynamic',
-      top: 100,
-      maxPages: 5,
-    });
-    field = pickCarrierField(fields);
+    field = await loadCarrierField(userKey);
   } catch {
     return empty;
   }
@@ -359,35 +400,26 @@ async function resolveOrderCarriers(userKey, orders) {
   return resolved;
 }
 
-export async function listNormalizedPloomesOrders(userKey) {
-  const orders = await listOrdersForImport(userKey);
+async function normalizeOrderBatch(userKey, orders) {
   if (!orders.length) return [];
 
   const orderIds = orders.map((order) => order.Id);
-  const lines = [];
-  for (let index = 0; index < orderIds.length; index += 15) {
-    const chunk = orderIds.slice(index, index + 15);
-    const filter = chunk.map((id) => `OrderId eq ${id}`).join(' or ');
-    const page = await listPloomesSafe(userKey, 'Orders@Products', {
-      filter,
-      select: 'Id,OrderId,ProductId,ProductName,Quantity,UnitPrice,Total,Discount',
-      top: 100,
-      maxPages: 5,
-    });
-    lines.push(...page);
-  }
+  const contactIds = orders.map((order) => order.ContactId).filter(Boolean);
+  const [lines, contacts, sections, carriersByOrder] = await Promise.all([
+    listOrderLines(userKey, orderIds),
+    listByIdsSafe(
+      userKey,
+      'Contacts',
+      contactIds,
+      'Id,Name,LegalName,Email,CNPJ,CPF,Register,ZipCode,StreetAddress,StreetAddressNumber,Neighborhood,City,State',
+    ),
+    listOrderSections(userKey, orderIds),
+    resolveOrderCarriers(userKey, orders),
+  ]);
 
   const productIds = lines.map((line) => line.ProductId).filter(Boolean);
   const products = await listByIdsSafe(userKey, 'Products', productIds, 'Id,Name,Code,UnitPrice');
   const productById = new Map(products.map((product) => [String(product.Id), product]));
-
-  const contactIds = orders.map((order) => order.ContactId).filter(Boolean);
-  const contacts = await listByIdsSafe(
-    userKey,
-    'Contacts',
-    contactIds,
-    'Id,Name,LegalName,Email,CNPJ,CPF,Register,ZipCode,StreetAddress,StreetAddressNumber,Neighborhood,City,State',
-  );
   const contactById = new Map(contacts.map((contact) => [String(contact.Id), normalizePloomesContact(contact)]));
 
   const linesByOrder = new Map();
@@ -397,15 +429,12 @@ export async function listNormalizedPloomesOrders(userKey) {
     linesByOrder.get(key).push(line);
   }
 
-  const sections = await listOrderSections(userKey, orderIds);
   const sectionsByOrder = new Map();
   for (const section of sections) {
     const key = String(section.OrderId);
     if (!sectionsByOrder.has(key)) sectionsByOrder.set(key, []);
     sectionsByOrder.get(key).push(section);
   }
-
-  const carriersByOrder = await resolveOrderCarriers(userKey, orders);
 
   return orders.map((order) => {
     const contact = contactById.get(String(order.ContactId)) || null;
@@ -464,9 +493,26 @@ export async function listNormalizedPloomesOrders(userKey) {
   });
 }
 
+async function listSinglePloomesOrder(userKey, orderId) {
+  const filter = `Id eq ${orderId}`;
+  const base = { filter, select: ORDER_SELECT, top: 1, maxPages: 1 };
+  try {
+    return await listPloomesSafe(userKey, 'Orders', { ...base, expand: 'OtherProperties' });
+  } catch {
+    return listPloomesSafe(userKey, 'Orders', base);
+  }
+}
+
+export async function listNormalizedPloomesOrders(userKey) {
+  const orders = await listOrdersForImport(userKey);
+  return normalizeOrderBatch(userKey, orders);
+}
+
 export async function getNormalizedPloomesOrder(userKey, orderId) {
-  const orders = await listNormalizedPloomesOrders(userKey);
-  const found = orders.find((order) => String(order.id) === String(orderId));
+  const id = String(orderId || '').replace(/\D/g, '');
+  if (!id) throw httpError(404, 'Pedido não encontrado no Ploomes.');
+  const orders = await listSinglePloomesOrder(userKey, id);
+  const [found] = await normalizeOrderBatch(userKey, orders);
   if (!found) throw httpError(404, 'Pedido não encontrado no Ploomes.');
   return found;
 }

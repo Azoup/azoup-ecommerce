@@ -31,6 +31,7 @@ export function SalesView({ onOpenSettings }) {
     () => localStorage.getItem(SALES_VIEW_FILTER_KEY) || '',
   );
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
   const [orders, setOrders] = useState([]);
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState('');
@@ -39,7 +40,7 @@ export function SalesView({ onOpenSettings }) {
   const [showImportSettings, setShowImportSettings] = useState(false);
 
   const loadOrders = useCallback(async (options = {}) => {
-    setLoading(true);
+    if (!options.forceSync) setLoading(true);
     setError('');
     if (!options.silent) setMessage('');
 
@@ -57,6 +58,13 @@ export function SalesView({ onOpenSettings }) {
       }
 
       const syncOptions = viewIntegracaoId ? { integracaoId: viewIntegracaoId } : {};
+      if (!options.forceSync) {
+        const stored = await fetchNuvemshopOrders({ sync: false, ...syncOptions });
+        setOrders(stored.orders || []);
+        setLoading(false);
+      }
+
+      setSyncing(true);
       const data = options.forceSync
         ? await syncMarketplaceOrders(syncOptions)
         : await fetchNuvemshopOrders({ sync: true, ...syncOptions });
@@ -73,6 +81,7 @@ export function SalesView({ onOpenSettings }) {
       setError(toFriendlyErrorMessage(err));
     } finally {
       setLoading(false);
+      setSyncing(false);
     }
   }, [viewIntegracaoId]);
 
@@ -105,7 +114,7 @@ export function SalesView({ onOpenSettings }) {
               lojas={integrations}
               value={viewIntegracaoId}
               onChange={setViewIntegracaoId}
-              disabled={loading}
+              disabled={loading || syncing}
               allowAll
             />
             <button
@@ -118,10 +127,10 @@ export function SalesView({ onOpenSettings }) {
             <button
               type="button"
               className="btn btn-outline"
-              disabled={loading}
+              disabled={loading || syncing}
               onClick={() => loadOrders({ forceSync: true })}
             >
-              {loading ? 'Sincronizando...' : 'Sincronizar pedidos'}
+              {loading || syncing ? 'Sincronizando...' : 'Sincronizar pedidos'}
             </button>
           </div>
         )}
@@ -168,9 +177,11 @@ export function SalesView({ onOpenSettings }) {
         <div className="empty-state">Carregando vendas...</div>
       ) : connected && filteredOrders.length === 0 ? (
         <div className="empty-state">
-          {orders.length === 0
-            ? 'Nenhum pedido encontrado na Nuvemshop.'
-            : 'Nenhum pedido para a loja selecionada.'}
+          {syncing
+            ? 'Sincronizando pedidos...'
+            : orders.length === 0
+              ? 'Nenhum pedido encontrado.'
+              : 'Nenhum pedido para a loja selecionada.'}
         </div>
       ) : connected ? (
         <div className="product-table-wrap">
