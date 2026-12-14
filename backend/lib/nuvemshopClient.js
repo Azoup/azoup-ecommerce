@@ -1,4 +1,15 @@
+import dns from 'node:dns';
 import { formatNuvemshopPrice } from './productPrices.js';
+
+dns.setDefaultResultOrder('ipv4first');
+
+function formatFetchError(err) {
+  const cause = err?.cause;
+  const code = cause?.code || cause?.errno || '';
+  const detail = cause?.message || '';
+  const extra = [code, detail].filter(Boolean).join(': ');
+  return extra ? `${err.message} (${extra})` : (err?.message || 'falha de rede');
+}
 
 function resolveCredentials(creds = {}) {
   const redirectCandidates = creds.redirectUriCandidates
@@ -59,15 +70,20 @@ function apiBase(storeId, apiVersion) {
 
 async function nuvemFetch(url, accessToken, options = {}, creds = null) {
   const c = resolveCredentials(creds);
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      Authentication: `bearer ${accessToken}`,
-      'User-Agent': c.userAgent,
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: {
+        Authentication: `bearer ${accessToken}`,
+        'User-Agent': c.userAgent,
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+    });
+  } catch (err) {
+    throw new Error(`Falha de rede ao chamar a Nuvemshop: ${formatFetchError(err)}`);
+  }
 
   if (!res.ok) {
     const body = await res.text();
