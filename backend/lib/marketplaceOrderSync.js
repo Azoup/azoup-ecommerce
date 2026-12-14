@@ -1238,6 +1238,12 @@ async function syncOrdersForIntegration(clienteId, integrationRow, options = {})
   const externalOrders = await listExternalOrders(integration);
   if ((integration.marketplace || DEFAULT_MARKETPLACE) === 'ploomes') {
     await attachUnmappedSkuFallbacks(clienteId, ctx.mapCatalog, externalOrders);
+    try {
+      const { syncPloomesFornecedores } = await import('./ploomesFornecedor.js');
+      await syncPloomesFornecedores(clienteId, integration.access_token);
+    } catch (err) {
+      console.warn('[ploomes] fornecedores:', err.message);
+    }
   }
 
   const summary = { imported: 0, skipped: 0, errors: 0, waiting: 0 };

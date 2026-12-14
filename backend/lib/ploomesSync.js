@@ -304,6 +304,12 @@ export async function comparePloomesCatalog(clienteId, options = {}) {
 
 export async function importFromPloomes(clienteId, importRequests, options = {}) {
   const integration = await requirePloomesIntegration(clienteId, options.integracaoId);
+  try {
+    const { syncPloomesFornecedores } = await import('./ploomesFornecedor.js');
+    await syncPloomesFornecedores(clienteId, integration.access_token);
+  } catch (err) {
+    console.warn('[ploomes] fornecedores:', err.message);
+  }
   const products = await listPloomesProducts(integration.access_token);
   const byId = new Map(products.map((product) => [String(product.Id), product]));
   const fiscal = await getDefaultFiscal(clienteId);
