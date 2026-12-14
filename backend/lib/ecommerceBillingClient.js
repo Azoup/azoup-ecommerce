@@ -62,13 +62,22 @@ async function confecFetch(path, options = {}) {
   return data;
 }
 
+function billingUrlMissingError() {
+  const err = new Error(
+    'CONFEC_BILLING_URL não configurada. A loja não pode ficar conectada sem entrar na assinatura.',
+  );
+  err.code = 'confec_billing_url_missing';
+  err.status = 503;
+  return err;
+}
+
 export async function fetchEcommerceBillingStatus(clienteId) {
   if (!confecBillingConfigured()) {
     return {
       skipped: true,
       reason: 'confec_billing_url_missing',
-      ativoConfec: true,
-      podeAdicionar: true,
+      ativoConfec: false,
+      podeAdicionar: false,
       lojasContratadas: 0,
       unitPriceBrl: 97,
     };
@@ -78,8 +87,7 @@ export async function fetchEcommerceBillingStatus(clienteId) {
 
 export async function activateEcommerceStoreBilling(clienteId, payload = {}) {
   if (!confecBillingConfigured()) {
-    console.warn('[ecommerce-billing] CONFEC_BILLING_URL ausente — skip activate');
-    return { skipped: true, reason: 'confec_billing_url_missing' };
+    throw billingUrlMissingError();
   }
   return confecFetch('/api/billing/ecommerce-seat', {
     method: 'POST',
@@ -93,8 +101,7 @@ export async function activateEcommerceStoreBilling(clienteId, payload = {}) {
 
 export async function deactivateEcommerceStoreBilling(clienteId, payload = {}) {
   if (!confecBillingConfigured()) {
-    console.warn('[ecommerce-billing] CONFEC_BILLING_URL ausente — skip deactivate');
-    return { skipped: true, reason: 'confec_billing_url_missing' };
+    throw billingUrlMissingError();
   }
   return confecFetch('/api/billing/ecommerce-seat', {
     method: 'POST',

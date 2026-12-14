@@ -368,12 +368,17 @@ export function LojasVinculadasPanel({ oauthFlash, onConnectionChange }) {
       if (userData?.cliente_id) {
         const billing = await fetchEcommerceStoreBillingStatus(userData.cliente_id);
         setBillingHint(billing);
+        if (billing.skipped || billing.reason === 'confec_billing_url_missing') {
+          throw new Error(
+            'A cobrança da loja não está configurada no servidor. A loja não pode ser conectada.',
+          );
+        }
         if (billing.ativoConfec === false) {
           throw new Error(
             'Assinatura Confec inativa. Ative o plano no Confec para vincular lojas e-commerce.',
           );
         }
-        if (billing.podeAdicionar === false && !billing.skipped) {
+        if (billing.podeAdicionar === false) {
           throw new Error(
             'Não é possível adicionar loja cobrável. Verifique a assinatura ativa no Confec (Stripe ou Asaas).',
           );
