@@ -283,16 +283,67 @@ async function listOrderSections(userKey, orderIds) {
 }
 
 async function listOrderLines(userKey, orderIds) {
-  const pages = await mapPool(chunkList(orderIds, 15), 4, (chunk) => {
+  const pages = await mapPool(chunkList(orderIds, 15), 4, async (chunk) => {
     const filter = chunk.map((id) => `OrderId eq ${id}`).join(' or ');
-    return listPloomesSafe(userKey, 'Orders@Products', {
+    const base = {
       filter,
       select: 'Id,OrderId,ProductId,ProductName,Quantity,UnitPrice,Total,Discount',
       top: 100,
       maxPages: 5,
-    });
+    };
+    try {
+      return await listPloomes(userKey, 'Orders@Products', {
+        ...base,
+        expand: 'Product($select=Id,Name,Code),Parts($expand=Product($select=Id,Name,Code))',
+      });
+    } catch {
+      return listPloomesSafe(userKey, 'Orders@Products', base);
+    }
   });
   return pages.flat();
+}
+
+function ploomesSaleLines(line, product) {
+  const parent = line?.Product || product || {};
+  const productId = line?.ProductId != null
+    ? String(line.ProductId)
+    : (parent.Id != null ? String(parent.Id) : '');
+  const sku = String(parent.Code || product?.Code || '').trim();
+  const parentName = line?.ProductName || parent.Name || product?.Name || 'Item';
+  const parts = (Array.isArray(line?.Parts) ? line.Parts : []).filter((part) => part && (
+    part.Product || part.ProductName || part.Quantity != null
+  ));
+
+  if (!parts.length) {
+    return [{
+      product_id: productId,
+      variant_id: productId,
+      name: parentName,
+      sku,
+      quantity: line?.Quantity,
+      price: line?.UnitPrice,
+    }];
+  }
+
+  return parts.map((part) => {
+    const partProduct = part.Product || {};
+    const sizeName = String(partProduct.Name || part.ProductName || '').trim() || 'Único';
+    const partId = part.ProductId != null
+      ? String(part.ProductId)
+      : (part.Id != null ? String(part.Id) : productId);
+    return {
+      product_id: productId,
+      variant_id: partId,
+      name: parentName,
+      name_without_variants: parentName,
+      sku,
+      quantity: part.Quantity != null ? part.Quantity : line?.Quantity,
+      price: part.UnitPrice != null ? part.UnitPrice : line?.UnitPrice,
+      ploomes_part: true,
+      tamanho: sizeName,
+      variant_values: ['Único', sizeName],
+    };
+  });
 }
 
 function pickCarrierField(fields) {
@@ -477,17 +528,9 @@ async function normalizeOrderBatch(userKey, orders) {
         phone: contact?.phone || null,
         identification: contact?.document || null,
       },
-      products: orderLines.map((line) => {
+      products: orderLines.flatMap((line) => {
         const product = productById.get(String(line.ProductId));
-        const productId = line.ProductId != null ? String(line.ProductId) : '';
-        return {
-          product_id: productId,
-          variant_id: productId,
-          name: line.ProductName || product?.Name || 'Item',
-          sku: product?.Code || '',
-          quantity: line.Quantity,
-          price: line.UnitPrice,
-        };
+        return ploomesSaleLines(line, product);
       }),
     };
   });

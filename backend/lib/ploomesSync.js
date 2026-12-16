@@ -302,6 +302,197 @@ export async function comparePloomesCatalog(clienteId, options = {}) {
   };
 }
 
+function pieceKey(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function sameSize(variation, tamanho) {
+  return pieceKey(variation?.tamanho) === pieceKey(tamanho);
+}
+
+function pickPieceVariation(variations, tamanho) {
+  const same = (variations || []).filter((variation) => sameSize(variation, tamanho));
+  if (same.length === 1) return same[0];
+  const unico = same.filter((variation) => {
+    const cor = pieceKey(variation.cor);
+    return cor === 'único' || cor === 'unico';
+  });
+  if (unico.length === 1) return unico[0];
+  if (same.length > 1) return null;
+  return undefined;
+}
+
+async function loadProdutosBySku(supabase, clienteId, codes) {
+  const unique = [...new Set(codes.map((code) => String(code || '').trim()).filter(Boolean))];
+  const found = new Map();
+  const select = 'id, nome, sku, produto_cor_tamanho(id, cor, tamanho, sku_variacao)';
+  for (let index = 0; index < unique.length; index += 40) {
+    const chunk = unique.slice(index, index + 40);
+    const { data, error } = await supabase
+      .from('produtos')
+      .select(select)
+      .eq('cliente_id', clienteId)
+      .in('sku', chunk);
+    if (error) throw error;
+    for (const row of data || []) found.set(pieceKey(row.sku), row);
+  }
+
+  const missing = unique.filter((code) => !found.has(pieceKey(code)));
+  for (let index = 0; index < missing.length; index += 15) {
+    const chunk = missing.slice(index, index + 15);
+    const or = chunk
+      .map((code) => `sku.ilike.${String(code).replace(/[,*()]/g, '')}`)
+      .filter((part) => part !== 'sku.ilike.')
+      .join(',');
+    if (!or) continue;
+    const { data, error } = await supabase
+      .from('produtos')
+      .select(select)
+      .eq('cliente_id', clienteId)
+      .or(or);
+    if (error) throw error;
+    for (const row of data || []) found.set(pieceKey(row.sku), row);
+  }
+  return found;
+}
+
+function rememberPieceVariation(mapCatalog, produto, variation) {
+  if (!mapCatalog || !variation?.id) return;
+  const row = {
+    produto_id: produto.id,
+    produto_cor_tamanho_id: variation.id,
+    external_variant_id: String(variation.id),
+    external_product_id: null,
+    produto_cor_tamanho: variation,
+    produtos: { id: produto.id, nome: produto.nome, sku: produto.sku },
+  };
+  mapCatalog.byVariant.set(String(variation.id), row);
+  const sku = pieceKey(produto.sku);
+  if (!sku) return;
+  if (!mapCatalog.bySku.has(sku)) mapCatalog.bySku.set(sku, []);
+  const list = mapCatalog.bySku.get(sku);
+  if (!list.some((item) => item.produto_cor_tamanho_id === variation.id)) list.push(row);
+}
+
+async function ensurePieceVariation(supabase, produto, tamanho, price, tabelaPrecoId) {
+  const sizeName = String(tamanho || '').trim().slice(0, 30) || 'Único';
+  const skuVariacao = `${produto.sku}-${sizeName}`.slice(0, 60);
+  const { data, error } = await supabase
+    .from('produto_cor_tamanho')
+    .insert({
+      produto_id: produto.id,
+      cor: 'Único',
+      tamanho: sizeName,
+      sku_variacao: skuVariacao,
+      ordem: (produto.produto_cor_tamanho || []).length,
+    })
+    .select('id, cor, tamanho, sku_variacao')
+    .single();
+  if (error) throw error;
+  if (!produto.produto_cor_tamanho) produto.produto_cor_tamanho = [];
+  produto.produto_cor_tamanho.push(data);
+  if (tabelaPrecoId && price != null && price !== '') {
+    await supabase.from('produto_cor_tamanho_tabela_preco').upsert({
+      produto_id: produto.id,
+      cor: 'Único',
+      tamanho: sizeName,
+      tabela_preco_id: tabelaPrecoId,
+      preco: Number(price) || 0,
+    }, { onConflict: 'produto_id,cor,tamanho,tabela_preco_id' });
+  }
+  return data;
+}
+
+export async function linkPloomesSalePieces(clienteId, integration, orders, mapCatalog) {
+  const pieces = new Map();
+  for (const order of orders || []) {
+    for (const line of order.products || []) {
+      if (!line?.ploomes_part) continue;
+      const sku = String(line.sku || '').trim();
+      const tamanho = String(line.tamanho || '').trim();
+      if (!sku || !tamanho) continue;
+      const key = pieceKey(sku);
+      if (!pieces.has(key)) {
+        pieces.set(key, { sku, name: line.name_without_variants || line.name || sku, sizes: new Map() });
+      }
+      const piece = pieces.get(key);
+      const sizeKey = pieceKey(tamanho);
+      if (!piece.sizes.has(sizeKey)) {
+        piece.sizes.set(sizeKey, { tamanho, price: line.price });
+      }
+    }
+  }
+  if (!pieces.size) return;
+
+  const supabase = requireSupabaseAdmin();
+  const produtos = await loadProdutosBySku(supabase, clienteId, [...pieces.values()].map((piece) => piece.sku));
+  const fiscal = await getDefaultFiscal(clienteId);
+  const resolved = new Map();
+
+  for (const piece of pieces.values()) {
+    let produto = produtos.get(pieceKey(piece.sku)) || null;
+    if (!produto) {
+      const { data, error } = await supabase
+        .from('produtos')
+        .insert({
+          cliente_id: clienteId,
+          nome: String(piece.name || piece.sku).trim() || piece.sku,
+          sku: piece.sku,
+          ncm: '00000000',
+          unidade: 'UN',
+          grupo_fiscal_id: fiscal.grupo_fiscal_id,
+          origem_id: fiscal.origem_id,
+          inativo: false,
+        })
+        .select('id, nome, sku')
+        .single();
+      if (error) {
+        console.warn('[ploomes] peça sem cadastro:', piece.sku, error.message);
+        continue;
+      }
+      produto = { ...data, produto_cor_tamanho: [] };
+      produtos.set(pieceKey(piece.sku), produto);
+    }
+    if (!produto.produto_cor_tamanho) produto.produto_cor_tamanho = [];
+
+    for (const size of piece.sizes.values()) {
+      let variation = pickPieceVariation(produto.produto_cor_tamanho, size.tamanho);
+      if (variation === null) continue;
+      if (!variation) {
+        try {
+          variation = await ensurePieceVariation(
+            supabase,
+            produto,
+            size.tamanho,
+            size.price,
+            integration?.tabela_preco_id,
+          );
+        } catch (err) {
+          console.warn('[ploomes] tamanho:', piece.sku, size.tamanho, err.message);
+          continue;
+        }
+      }
+      resolved.set(`${pieceKey(piece.sku)}|${pieceKey(size.tamanho)}`, variation.id);
+      rememberPieceVariation(mapCatalog, produto, variation);
+    }
+  }
+
+  for (const order of orders || []) {
+    for (const line of order.products || []) {
+      if (!line?.ploomes_part) continue;
+      const variationId = resolved.get(`${pieceKey(line.sku)}|${pieceKey(line.tamanho)}`);
+      if (variationId) {
+        line.variant_id = variationId;
+        line.product_id = produtos.get(pieceKey(line.sku))?.id || line.product_id;
+        continue;
+      }
+      line.variant_id = '';
+      line.product_id = '';
+      line.sku = '';
+    }
+  }
+}
+
 export async function importFromPloomes(clienteId, importRequests, options = {}) {
   const integration = await requirePloomesIntegration(clienteId, options.integracaoId);
   try {

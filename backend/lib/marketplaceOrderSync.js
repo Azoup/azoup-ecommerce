@@ -1239,6 +1239,12 @@ async function syncOrdersForIntegration(clienteId, integrationRow, options = {})
   if ((integration.marketplace || DEFAULT_MARKETPLACE) === 'ploomes') {
     await attachUnmappedSkuFallbacks(clienteId, ctx.mapCatalog, externalOrders);
     try {
+      const { linkPloomesSalePieces } = await import('./ploomesSync.js');
+      await linkPloomesSalePieces(clienteId, integration, externalOrders, ctx.mapCatalog);
+    } catch (err) {
+      console.warn('[ploomes] vínculo de peças:', err.message);
+    }
+    try {
       const { syncPloomesFornecedores } = await import('./ploomesFornecedor.js');
       await syncPloomesFornecedores(clienteId, integration.access_token);
     } catch (err) {
