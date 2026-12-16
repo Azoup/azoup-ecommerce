@@ -1,7 +1,23 @@
 /**
- * Cliente HTTP para billing de lojas no apiconfec (Confec).
- * Usa CONFEC_BILLING_URL + CONFEC_BILLING_API_KEY (opcional).
+ * Cobrança da loja no mesmo processo do Confec, quando o módulo local existe.
+ * Sem isso, usa CONFEC_BILLING_URL + CONFEC_BILLING_API_KEY.
  */
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
+
+async function localBilling(method, arg) {
+  let service;
+  try {
+    service = require('../../ecommerceStoreBillingService.js');
+  } catch (err) {
+    const missing = err?.code === 'MODULE_NOT_FOUND' || /Cannot find module/.test(String(err?.message || ''));
+    if (missing) return undefined;
+    throw err;
+  }
+  if (typeof service?.[method] !== 'function') return undefined;
+  return service[method](arg);
+}
 const CONFEC_BILLING_URL = (
   process.env.CONFEC_BILLING_URL
   || process.env.APICONFEC_URL
@@ -71,7 +87,20 @@ function billingUrlMissingError() {
   return err;
 }
 
+function unwrapSeat(result) {
+  if (!result) return result;
+  if (result._status && result._status >= 400) {
+    const err = new Error(result.error || 'Erro ao cobrar a loja.');
+    err.status = result._status;
+    throw err;
+  }
+  const { _status, ...payload } = result;
+  return payload;
+}
+
 export async function fetchEcommerceBillingStatus(clienteId) {
+  const local = await localBilling('buildEcommerceStoreStatus', clienteId);
+  if (local) return local;
   if (!confecBillingConfigured()) {
     return {
       skipped: true,
@@ -86,6 +115,12 @@ export async function fetchEcommerceBillingStatus(clienteId) {
 }
 
 export async function activateEcommerceStoreBilling(clienteId, payload = {}) {
+  const local = await localBilling('applyEcommerceSeat', {
+    clienteId,
+    action: 'activate',
+    ...payload,
+  });
+  if (local) return unwrapSeat(local);
   if (!confecBillingConfigured()) {
     throw billingUrlMissingError();
   }
@@ -100,6 +135,12 @@ export async function activateEcommerceStoreBilling(clienteId, payload = {}) {
 }
 
 export async function deactivateEcommerceStoreBilling(clienteId, payload = {}) {
+  const local = await localBilling('applyEcommerceSeat', {
+    clienteId,
+    action: 'deactivate',
+    ...payload,
+  });
+  if (local) return unwrapSeat(local);
   if (!confecBillingConfigured()) {
     throw billingUrlMissingError();
   }
