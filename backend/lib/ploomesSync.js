@@ -310,13 +310,31 @@ function sameSize(variation, tamanho) {
   return pieceKey(variation?.tamanho) === pieceKey(tamanho);
 }
 
-function pickPieceVariation(variations, tamanho) {
+function isPlaceholderColor(cor) {
+  const key = pieceKey(cor);
+  return key === 'único' || key === 'unico';
+}
+
+export function preferredPieceColor(produto) {
+  const colors = [...new Set((produto?.produto_cor_tamanho || [])
+    .map((variation) => String(variation.cor || '').trim())
+    .filter(Boolean))];
+  const real = colors.filter((cor) => !isPlaceholderColor(cor));
+  if (real.length === 1) return real[0];
+  if (colors.length === 1) return colors[0];
+  return null;
+}
+
+export function pickPieceVariation(variations, tamanho, preferredColor) {
   const same = (variations || []).filter((variation) => sameSize(variation, tamanho));
+  if (preferredColor) {
+    const colored = same.filter((variation) => pieceKey(variation.cor) === pieceKey(preferredColor));
+    if (colored.length === 1) return colored[0];
+    if (colored.length > 1) return null;
+    return undefined;
+  }
   if (same.length === 1) return same[0];
-  const unico = same.filter((variation) => {
-    const cor = pieceKey(variation.cor);
-    return cor === 'único' || cor === 'unico';
-  });
+  const unico = same.filter((variation) => isPlaceholderColor(variation.cor));
   if (unico.length === 1) return unico[0];
   if (same.length > 1) return null;
   return undefined;
@@ -374,27 +392,40 @@ function rememberPieceVariation(mapCatalog, produto, variation) {
   if (!list.some((item) => item.produto_cor_tamanho_id === variation.id)) list.push(row);
 }
 
-async function ensurePieceVariation(supabase, produto, tamanho, price, tabelaPrecoId) {
+export async function ensurePieceVariation(supabase, produto, tamanho, price, tabelaPrecoId, cor) {
   const sizeName = String(tamanho || '').trim().slice(0, 30) || 'Único';
+  const colorName = String(cor || preferredPieceColor(produto) || 'Único').trim().slice(0, 30);
   const skuVariacao = `${produto.sku}-${sizeName}`.slice(0, 60);
   const { data, error } = await supabase
     .from('produto_cor_tamanho')
     .insert({
       produto_id: produto.id,
-      cor: 'Único',
+      cor: colorName,
       tamanho: sizeName,
       sku_variacao: skuVariacao,
       ordem: (produto.produto_cor_tamanho || []).length,
     })
     .select('id, cor, tamanho, sku_variacao')
     .single();
-  if (error) throw error;
+  if (error) {
+    const { data: existing, error: existingError } = await supabase
+      .from('produto_cor_tamanho')
+      .select('id, cor, tamanho, sku_variacao')
+      .eq('produto_id', produto.id)
+      .eq('cor', colorName)
+      .eq('tamanho', sizeName)
+      .maybeSingle();
+    if (existingError || !existing) throw error;
+    if (!produto.produto_cor_tamanho) produto.produto_cor_tamanho = [];
+    produto.produto_cor_tamanho.push(existing);
+    return existing;
+  }
   if (!produto.produto_cor_tamanho) produto.produto_cor_tamanho = [];
   produto.produto_cor_tamanho.push(data);
   if (tabelaPrecoId && price != null && price !== '') {
     const { error: priceError } = await supabase.from('produto_cor_tamanho_tabela_preco').upsert({
       produto_id: produto.id,
-      cor: 'Único',
+      cor: colorName,
       tamanho: sizeName,
       tabela_preco_id: tabelaPrecoId,
       preco: Number(price) || 0,
@@ -458,8 +489,9 @@ export async function linkPloomesSalePieces(clienteId, integration, orders, mapC
     }
     if (!produto.produto_cor_tamanho) produto.produto_cor_tamanho = [];
 
+    const cor = preferredPieceColor(produto);
     for (const size of piece.sizes.values()) {
-      let variation = pickPieceVariation(produto.produto_cor_tamanho, size.tamanho);
+      let variation = pickPieceVariation(produto.produto_cor_tamanho, size.tamanho, cor);
       if (variation === null) continue;
       if (!variation) {
         try {
@@ -469,6 +501,7 @@ export async function linkPloomesSalePieces(clienteId, integration, orders, mapC
             size.tamanho,
             size.price,
             integration?.tabela_preco_id,
+            cor,
           );
         } catch (err) {
           console.warn('[ploomes] tamanho:', piece.sku, size.tamanho, err.message);
