@@ -818,6 +818,22 @@ async function buildVendaItems(order, mapCatalog, supabase) {
   return { items, unmapped };
 }
 
+async function findVendaByCodigo(supabase, clienteId, codigoPedido) {
+  if (!codigoPedido) return null;
+  const { data, error } = await supabase
+    .from('venda')
+    .select('id, codigo_pedido, valor_total, created_at')
+    .eq('cliente_id_tenant', clienteId)
+    .eq('codigo_pedido', codigoPedido)
+    .maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+function isPloomesPedidoDuplicado(error) {
+  return String(error?.message || error || '').includes('idx_venda_codigo_pedido_tenant_unique');
+}
+
 async function upsertOrderMap(clienteId, payload) {
   const supabase = requireSupabaseAdmin();
   const marketplace = payload.marketplace || DEFAULT_MARKETPLACE;
@@ -901,13 +917,38 @@ async function importOrderToVenda(clienteId, order, ctx) {
     observacao += `\nA transportadora "${String(order.carrier_name).trim()}" veio sem CNPJ no Ploomes.`;
   }
 
+  const codigoPedido = `${orderPrefix}-${externalOrderNumber || externalOrderId}`;
+  if (isPloomes) {
+    const existingVenda = await findVendaByCodigo(supabase, clienteId, codigoPedido);
+    if (existingVenda) {
+      const map = await upsertOrderMap(clienteId, {
+        marketplace,
+        integracao_id: ctx.integration?.id || null,
+        external_order_id: externalOrderId,
+        external_order_number: externalOrderNumber,
+        venda_id: existingVenda.id,
+        payment_status: order.payment_status || null,
+        order_status: order.status || null,
+        sync_status: 'imported',
+        error_message: null,
+        order_total: orderTotal,
+        customer_name: customerName || null,
+        customer_email: customerEmail || null,
+        customer_document: buyer.document || null,
+        order_created_at: parseOrderDate(order),
+        imported_at: new Date().toISOString(),
+      });
+      return { skipped: true, map, venda: existingVenda };
+    }
+  }
+
   const vendaPayload = {
     cliente_id_tenant: clienteId,
     empresa_id: ctx.empresaId,
     cliente_id: buyerClientId,
     tipo: PEDIDO_APROVADO,
     etapa: PEDIDO_APROVADO,
-    codigo_pedido: `${orderPrefix}-${externalOrderNumber || externalOrderId}`,
+    codigo_pedido: codigoPedido,
     valor_total: orderTotal,
     frete,
     desconto_valor: desconto,
@@ -1022,7 +1063,7 @@ function formatOrderRow(order, mapRow, integrationMeta = null) {
     syncStatus,
     vendaId: mapRow?.venda_id || null,
     codigoPedido: mapRow?.venda_id
-      ? (mapRow?.venda?.codigo_pedido || `NV-${order.number ?? mapRow.external_order_number}`)
+      ? (mapRow?.venda?.codigo_pedido || `${getOrderMarketplaceMeta(integrationMeta).prefix}-${order.number ?? mapRow.external_order_number}`)
       : null,
     errorMessage: mapRow?.error_message || null,
     itemsCount: (order.products || []).length,
@@ -1046,7 +1087,9 @@ function formatStoredOrderRow(row) {
       ? (row.sync_status === 'partial' ? 'partial' : 'imported')
       : (row.sync_status === 'pending' ? 'waiting_import' : (row.sync_status || 'error')),
     vendaId: row.venda_id,
-    codigoPedido: row.venda?.codigo_pedido || (row.venda_id ? `NV-${row.external_order_number}` : null),
+    codigoPedido: row.venda?.codigo_pedido || (row.venda_id
+      ? `${getOrderMarketplaceMeta(row.integracao || { marketplace: row.marketplace }).prefix}-${row.external_order_number}`
+      : null),
     errorMessage: row.error_message,
     itemsCount: null,
   };
@@ -1197,11 +1240,37 @@ async function processOrderForImport(clienteId, order, ctx) {
   try {
     const result = await importOrderToVenda(clienteId, order, ctx);
     if (result.skipped) {
+      if (result.map) ctx.existingMaps.set(externalOrderId, result.map);
       return { action: 'skipped', map: result.map };
     }
     ctx.existingMaps.set(externalOrderId, result.map);
     return { action: 'imported', map: result.map, venda: result.venda };
   } catch (err) {
+    if ((ctx.integration?.marketplace || DEFAULT_MARKETPLACE) === 'ploomes' && isPloomesPedidoDuplicado(err)) {
+      const codigoPedido = `PL-${String(order.number ?? '')}`;
+      const existingVenda = await findVendaByCodigo(requireSupabaseAdmin(), clienteId, codigoPedido);
+      if (existingVenda) {
+        const map = await upsertOrderMap(clienteId, {
+          marketplace: 'ploomes',
+          integracao_id: ctx.integration?.id || null,
+          external_order_id: externalOrderId,
+          external_order_number: String(order.number ?? ''),
+          venda_id: existingVenda.id,
+          payment_status: order.payment_status || null,
+          order_status: order.status || null,
+          sync_status: 'imported',
+          error_message: null,
+          order_total: parseMoney(order.total),
+          customer_name: customerName,
+          customer_email: customerEmail,
+          customer_document: buyer.document || null,
+          order_created_at: parseOrderDate(order),
+          imported_at: new Date().toISOString(),
+        });
+        ctx.existingMaps.set(externalOrderId, map);
+        return { action: 'skipped', map };
+      }
+    }
     const map = await upsertOrderMap(clienteId, {
       marketplace: ctx.integration?.marketplace || DEFAULT_MARKETPLACE,
       integracao_id: ctx.integration?.id || null,
