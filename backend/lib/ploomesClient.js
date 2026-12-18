@@ -1,4 +1,11 @@
+import crypto from 'crypto';
+
 const PLOOMES_API = 'https://api2.ploomes.com';
+const PLOOMES_ORDER_ENTITY_ID = 4;
+const PLOOMES_ORDER_ACTIONS = [
+  { id: 1, name: 'Create' },
+  { id: 2, name: 'Update' },
+];
 
 function httpError(status, message) {
   const err = new Error(message);
@@ -585,6 +592,51 @@ export async function getNormalizedPloomesOrder(userKey, orderId) {
   const [found] = await normalizeOrderBatch(userKey, orders);
   if (!found) throw httpError(404, 'Pedido não encontrado no Ploomes.');
   return found;
+}
+
+export function getPloomesWebhookPublicUrl() {
+  const configured = process.env.BACKEND_URL
+    || process.env.APICONFEC_URL
+    || process.env.MARKETPLACE_WEBHOOK_PUBLIC_URL
+    || '';
+  const backendUrl = configured.startsWith('https://')
+    ? configured
+    : 'https://apiconfec.azoup.com.br';
+  return `${backendUrl.replace(/\/$/, '')}/api/marketplace/webhooks/ploomes`;
+}
+
+export async function ensurePloomesOrderWebhooks(userKey) {
+  const callbackUrl = getPloomesWebhookPublicUrl();
+  const existing = await listPloomesSafe(userKey, 'Webhooks', {
+    filter: `EntityId eq ${PLOOMES_ORDER_ENTITY_ID}`,
+    select: 'Id,EntityId,ActionId,CallbackUrl',
+    top: 50,
+    maxPages: 2,
+  });
+  const validationKey = crypto.randomBytes(24).toString('hex');
+  const registered = [];
+
+  for (const action of PLOOMES_ORDER_ACTIONS) {
+    const found = (existing || []).find((row) =>
+      Number(row.ActionId) === action.id && String(row.CallbackUrl || '') === callbackUrl);
+    if (found) {
+      registered.push({ action: action.name, id: found.Id, reused: true });
+      continue;
+    }
+    const data = await ploomesRequest(userKey, 'Webhooks', {
+      method: 'POST',
+      body: {
+        EntityId: PLOOMES_ORDER_ENTITY_ID,
+        ActionId: action.id,
+        CallbackUrl: callbackUrl,
+        ValidationKey: validationKey,
+      },
+    });
+    const created = data?.value?.[0] || data;
+    registered.push({ action: action.name, id: created?.Id || null, reused: false });
+  }
+
+  return { callbackUrl, registered };
 }
 
 export async function createPloomesProduct(userKey, { name, code, price }) {

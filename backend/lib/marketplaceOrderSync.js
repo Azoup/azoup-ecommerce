@@ -1360,6 +1360,10 @@ export async function importMarketplaceOrderFromWebhook(clienteId, externalOrder
   const order = await fetchExternalOrder(integration, externalOrderId);
 
   const ctx = await buildOrderSyncContext(clienteId, integration, {});
+  if ((integration?.marketplace || DEFAULT_MARKETPLACE) === 'ploomes') {
+    const { linkPloomesSalePieces } = await import('./ploomesSync.js');
+    await linkPloomesSalePieces(clienteId, integration, [order], ctx.mapCatalog);
+  }
   const result = await processOrderForImport(clienteId, order, ctx);
 
   return {

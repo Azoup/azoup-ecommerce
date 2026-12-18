@@ -5,6 +5,7 @@ import { logIntegracaoEvent } from './integracaoEventLog.js';
 import { activateEcommerceStoreBilling } from './ecommerceBillingClient.js';
 import {
   createPloomesProduct,
+  ensurePloomesOrderWebhooks,
   listPloomesSafe,
   listPloomesProducts,
   normalizePloomesContact,
@@ -119,6 +120,12 @@ export async function connectPloomes(clienteId, {
     const err = new Error(billingErr.message || 'A Confec recusou a cobrança desta loja. A conexão não foi mantida.');
     err.status = billingErr.status || 402;
     throw err;
+  }
+
+  try {
+    await ensurePloomesOrderWebhooks(userKey);
+  } catch (err) {
+    console.warn('[ploomes] aviso de pedido não registrado:', err.message);
   }
 
   await logIntegracaoEvent(clienteId, {

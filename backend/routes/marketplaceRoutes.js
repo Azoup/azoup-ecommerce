@@ -31,6 +31,7 @@ import {
 import { listPontasEstoque } from '../lib/estoqueLedger.js';
 import { syncAndListOrders, listStoredOrders, getMarketplaceOrderDetail } from '../lib/marketplaceOrderSync.js';
 import { handleTrayWebhookEvent } from '../lib/marketplaceTrayWebhooks.js';
+import { handlePloomesOrderWebhook } from '../lib/ploomesWebhooks.js';
 import { registerAllNuvemshopWebhooks } from '../lib/marketplaceWebhooks.js';
 import { normalizeImportStatusConfig as normalizeNuvemshopImportStatusConfig } from '../lib/nuvemshopOrderStatuses.js';
 import { normalizeImportStatusConfig as normalizeTrayImportStatusConfig } from '../lib/trayOrderStatuses.js';
@@ -926,6 +927,16 @@ router.post('/nuvemshop/sync-orders', requireAuth, syncLimiter, async (req, res)
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/webhooks/ploomes', syncLimiter, async (req, res) => {
+  try {
+    const result = await handlePloomesOrderWebhook(req.body || {}, req.headers || {});
+    res.status(result.status || 200).json(result.body || { ok: true });
+  } catch (err) {
+    console.error('[webhooks/ploomes]', err);
+    res.status(200).json({ error: err.message });
   }
 });
 
