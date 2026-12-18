@@ -772,7 +772,11 @@ async function buildVendaItems(order, mapCatalog, supabase) {
       continue;
     }
 
-    const key = map.produto_cor_tamanho_id;
+    const note = String(line.item_note || '').trim();
+    const splitPloomesLine = line.item_note != null || line.ploomes_part || line.ploomes_sem_grade;
+    const key = splitPloomesLine
+      ? `${map.produto_cor_tamanho_id}|${unitPrice}|${note}`
+      : map.produto_cor_tamanho_id;
     if (grouped.has(key)) {
       const prev = grouped.get(key);
       prev.quantidade += quantity;
@@ -784,6 +788,7 @@ async function buildVendaItems(order, mapCatalog, supabase) {
         quantidade: quantity,
         valor_unitario: unitPrice,
         valor_total: unitPrice * quantity,
+        observacao: note || null,
       });
     }
   }
@@ -796,7 +801,7 @@ async function buildVendaItems(order, mapCatalog, supabase) {
     );
   }
 
-  const variacaoIds = [...grouped.keys()];
+  const variacaoIds = [...new Set([...grouped.values()].map((item) => item.produto_cor_tamanho_id))];
   const { data: variacoes } = await supabase
     .from('produto_cor_tamanho')
     .select('id, cor, tamanho')
@@ -852,23 +857,384 @@ async function upsertOrderMap(clienteId, payload) {
   return data;
 }
 
+function foldCatalogName(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function ploomesSaleTotal(order, itemsTotal, frete, desconto) {
+  const base = parseMoney(order.total) || itemsTotal;
+  const geral = parseMoney(order.total_geral);
+  if (geral > 0 && Math.abs(geral - (base + frete)) < 0.05) return Math.round(geral * 100) / 100;
+  if (geral > 0 && Math.abs(geral - base) < 0.05) return Math.round(geral * 100) / 100;
+  return Math.round((base + frete - (parseMoney(order.total) ? 0 : desconto)) * 100) / 100;
+}
+
+function combineProductNotes(notes) {
+  const unique = [];
+  for (const note of notes) {
+    const text = String(note || '').trim();
+    if (text && !unique.includes(text)) unique.push(text);
+  }
+  return unique.join('\n\n') || null;
+}
+
+function parseIntervalosPagamento(condicao) {
+  const raw = condicao?.intervalos_dias != null && String(condicao.intervalos_dias).trim() !== ''
+    ? String(condicao.intervalos_dias).trim()
+    : condicao?.intervalo_dias;
+  if (raw == null || raw === '') return [0];
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) return [raw];
+  const parts = String(raw).split('/').map((part) => part.trim());
+  if (!parts.length || parts.some((part) => !/^\d+$/.test(part))) return [0];
+  return parts.map((part) => Number(part));
+}
+
+function isoFromDate(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function parcelasDaForma(valor, quantidade, intervalos, dataBase) {
+  const n = Math.max(1, parseInt(quantidade, 10) || 1);
+  const total = Number(valor) || 0;
+  if (total <= 0) return [];
+  const base = Math.floor((total * 100) / n) / 100;
+  const start = dataBase instanceof Date && !Number.isNaN(dataBase.getTime()) ? dataBase : new Date();
+  let cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  const rows = [];
+  for (let i = 1; i <= n; i += 1) {
+    const dias = intervalos[Math.min(i - 1, intervalos.length - 1)] || 0;
+    cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + dias);
+    const valorParcela = i < n ? base : Math.round((total - base * (n - 1)) * 100) / 100;
+    rows.push({
+      numero_parcela: i,
+      valor_parcela: valorParcela,
+      percentual: total > 0 ? Math.round((valorParcela / total) * 10000) / 100 : 0,
+      data_vencimento: isoFromDate(cursor),
+    });
+  }
+  return rows;
+}
+
+async function loadPloomesSaleCatalogs(supabase, clienteId, ctx) {
+  if (ctx.ploomesCatalogs) return ctx.ploomesCatalogs;
+  const [vendedores, tipos, condicoes] = await Promise.all([
+    supabase
+      .from('vendedor_pdv')
+      .select('id, nome, email, usuario_id, ativo')
+      .eq('cliente_id', clienteId),
+    supabase
+      .from('tipo_pagamento')
+      .select('id, descricao')
+      .eq('cliente_id', clienteId)
+      .eq('ativo', true),
+    supabase
+      .from('condicao_pagamento')
+      .select('id, descricao, intervalo_dias, intervalos_dias, parcelas_padrao')
+      .eq('cliente_id', clienteId)
+      .eq('ativo', true),
+  ]);
+  let condRows = condicoes.data || [];
+  if (condicoes.error && /intervalos_dias/i.test(String(condicoes.error.message || ''))) {
+    const retry = await supabase
+      .from('condicao_pagamento')
+      .select('id, descricao, intervalo_dias, parcelas_padrao')
+      .eq('cliente_id', clienteId)
+      .eq('ativo', true);
+    if (retry.error) throw retry.error;
+    condRows = retry.data || [];
+  } else if (condicoes.error) {
+    throw condicoes.error;
+  }
+  if (vendedores.error) throw vendedores.error;
+  if (tipos.error) throw tipos.error;
+  ctx.ploomesCatalogs = {
+    vendedores: vendedores.data || [],
+    tipos: tipos.data || [],
+    condicoes: condRows,
+  };
+  return ctx.ploomesCatalogs;
+}
+
+function catalogKey(value) {
+  return foldCatalogName(value)
+    .replace(/[%/.,;:()\-]/g, ' ')
+    .replace(/\be\b/g, ' ')
+    .replace(/(\d)\s+([a-z])/g, '$1$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchCatalogRow(rows, label, field = 'descricao') {
+  const target = foldCatalogName(label);
+  if (!target) return null;
+  const exact = (rows || []).filter((row) => foldCatalogName(row[field]) === target);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return exact.find((row) => row.ativo !== false) || exact[0];
+  const loose = catalogKey(label);
+  const near = (rows || []).filter((row) => catalogKey(row[field]) === loose);
+  if (near.length === 1) return near[0];
+  if (near.length > 1) return near.find((row) => row.ativo !== false) || near[0];
+  return null;
+}
+
+function parcelasDoTexto(text) {
+  const vezes = String(text || '').match(/(\d+)\s*(?:vezes|x)\b/i);
+  if (vezes) return Math.max(1, Number(vezes[1]) || 1);
+  const pcts = String(text || '').match(/\d+(?:[.,]\d+)?\s*%/g) || [];
+  if (pcts.length >= 2) return pcts.length;
+  return 1;
+}
+
+function intervaloDoTexto(text) {
+  const ddl = String(text || '').match(/(\d+)\s*ddl/i);
+  if (ddl) return Number(ddl[1]) || 0;
+  const dias = String(text || '').match(/(\d+)\s*dias/i);
+  if (dias && parcelasDoTexto(text) === 1) return Number(dias[1]) || 0;
+  return 0;
+}
+
+async function ensureCatalogRow(supabase, table, clienteId, rows, label, extra) {
+  const found = matchCatalogRow(rows, label);
+  if (found || !String(label || '').trim()) return found;
+  const payload = {
+    cliente_id: clienteId,
+    descricao: String(label).trim().slice(0, 180),
+    ativo: true,
+    ...extra,
+  };
+  const { data, error } = await supabase.from(table).insert(payload).select('*').single();
+  if (error) {
+    const { data: again } = await supabase
+      .from(table)
+      .select('*')
+      .eq('cliente_id', clienteId)
+      .eq('ativo', true);
+    const retry = matchCatalogRow(again || [], label);
+    if (retry) {
+      rows.push(retry);
+      return retry;
+    }
+    console.warn(`[ploomes] ${table}:`, error.message);
+    return null;
+  }
+  rows.push(data);
+  return data;
+}
+
+export async function applyPloomesSaleFields(clienteId, vendaId, order, ctx) {
+  const supabase = requireSupabaseAdmin();
+  const { data: venda, error } = await supabase
+    .from('venda')
+    .select('id, frete, prazo_entrega, vendedor_id, vendedor_pdv_id, modalidade_frete, valor_total, desconto_valor, observacao')
+    .eq('id', vendaId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!venda) return;
+
+  const catalogs = await loadPloomesSaleCatalogs(supabase, clienteId, ctx);
+  const patch = {};
+  const frete = parseMoney(order.shipping);
+  if (frete > 0 && !(parseMoney(venda.frete) > 0)) patch.frete = frete;
+  if (order.delivery_date && !String(venda.prazo_entrega || '').trim()) {
+    patch.prazo_entrega = String(order.delivery_date).slice(0, 80);
+  }
+  if (order.freight_mode && !String(venda.modalidade_frete || '').trim()) {
+    patch.modalidade_frete = order.freight_mode;
+  }
+
+  const seller = matchCatalogRow(catalogs.vendedores, order.owner_name, 'nome')
+    || (order.owner_email
+      ? (catalogs.vendedores || []).find((row) => foldCatalogName(row.email) === foldCatalogName(order.owner_email))
+      : null);
+  if (seller && !venda.vendedor_pdv_id) {
+    patch.vendedor_pdv_id = seller.id;
+    if (seller.usuario_id) patch.vendedor_id = seller.usuario_id;
+  } else if (!seller && order.owner_name && !venda.vendedor_pdv_id) {
+    const sellerNote = `Vendedor Ploomes: ${String(order.owner_name).trim()}`;
+    if (!String(venda.observacao || '').includes(sellerNote)) {
+      patch.observacao = `${String(patch.observacao || venda.observacao || '').trim()}\n${sellerNote}`.trim();
+    }
+  }
+
+  const notes = String(order.notes_text || '').trim();
+  const observacaoAtual = String(patch.observacao || venda.observacao || '');
+  if (notes && !observacaoAtual.includes(notes.slice(0, 80))) {
+    patch.observacao = `${observacaoAtual.trim()}\n${notes}`.trim();
+  }
+
+  if (patch.frete != null) {
+    const { data: itens } = await supabase
+      .from('venda_itens')
+      .select('valor_total')
+      .eq('venda_id', vendaId);
+    const itemsTotal = (itens || []).reduce((sum, item) => sum + parseMoney(item.valor_total), 0);
+    const desconto = parseMoney(venda.desconto_valor);
+    patch.valor_total = Math.round((itemsTotal - desconto + patch.frete) * 100) / 100;
+  }
+
+  if (Object.keys(patch).length) {
+    const { error: updateError } = await supabase.from('venda').update(patch).eq('id', vendaId);
+    if (updateError) throw updateError;
+  }
+
+  await applyPloomesItemNotes(supabase, vendaId, order);
+  await applyPloomesPayment(
+    supabase,
+    clienteId,
+    vendaId,
+    order,
+    catalogs,
+    patch.valor_total || parseMoney(venda.valor_total),
+  );
+}
+
+async function applyPloomesItemNotes(supabase, vendaId, order) {
+  const lines = (order.products || []).filter((line) => String(line.item_note || '').trim());
+  if (!lines.length) return;
+
+  const { data: itens, error } = await supabase
+    .from('venda_itens')
+    .select('id, produto_id, quantidade, valor_unitario, observacao, quantidade_expedicao')
+    .eq('venda_id', vendaId);
+  if (error) throw error;
+  if (!itens?.length) return;
+
+  const produtoIds = [...new Set(itens.map((item) => item.produto_id).filter(Boolean))];
+  const { data: produtos } = await supabase.from('produtos').select('id, sku').in('id', produtoIds);
+  const skuByProduto = new Map((produtos || []).map((row) => [String(row.id), String(row.sku || '').trim().toUpperCase()]));
+
+  const unused = lines.map((line) => ({ line, used: false }));
+  const notesByProduto = new Map();
+  for (const item of itens) {
+    const sku = skuByProduto.get(String(item.produto_id)) || '';
+    const match = unused.find((entry) => {
+      if (entry.used) return false;
+      const lineSku = String(entry.line.sku || '').trim().toUpperCase();
+      if (sku && lineSku && sku !== lineSku) return false;
+      return Math.abs(parseMoney(entry.line.quantity) - parseMoney(item.quantidade)) < 0.001
+        && Math.abs(parseMoney(entry.line.price) - parseMoney(item.valor_unitario)) < 0.02;
+    }) || unused.find((entry) => !entry.used && String(entry.line.sku || '').trim().toUpperCase() === sku);
+    if (!match) continue;
+    match.used = true;
+    const key = String(item.produto_id);
+    if (!notesByProduto.has(key)) notesByProduto.set(key, []);
+    notesByProduto.get(key).push(match.line.item_note);
+  }
+
+  for (const item of itens) {
+    if (Number(item.quantidade_expedicao) > 0) continue;
+    if (String(item.observacao || '').trim()) continue;
+    const note = combineProductNotes(notesByProduto.get(String(item.produto_id)) || []);
+    if (!note) continue;
+    const { error: noteError } = await supabase.from('venda_itens').update({ observacao: note }).eq('id', item.id);
+    if (noteError && !/observacao/i.test(String(noteError.message || ''))) throw noteError;
+  }
+}
+
+async function applyPloomesPayment(supabase, clienteId, vendaId, order, catalogs, valorTotal) {
+  if (!order.payment_type && !order.payment_terms) return;
+  const tipo = await ensureCatalogRow(supabase, 'tipo_pagamento', clienteId, catalogs.tipos, order.payment_type, {});
+  const condicaoLabel = order.payment_terms || order.payment_type;
+  const condicao = await ensureCatalogRow(
+    supabase,
+    'condicao_pagamento',
+    clienteId,
+    catalogs.condicoes,
+    condicaoLabel,
+    {
+      tipo_calculo: 'fixo',
+      intervalo_dias: intervaloDoTexto(condicaoLabel),
+      parcelas_padrao: parcelasDoTexto(condicaoLabel),
+    },
+  );
+
+  const { data: existing, error } = await supabase
+    .from('venda_forma_pagamento')
+    .select('id, tipo_pagamento_id, condicao_pagamento_id')
+    .eq('venda_id', vendaId)
+    .limit(1);
+  if (error) throw error;
+  if (existing?.length) {
+    const current = existing[0];
+    const formaPatch = {};
+    if (!current.tipo_pagamento_id && tipo?.id) formaPatch.tipo_pagamento_id = tipo.id;
+    if (!current.condicao_pagamento_id && condicao?.id) formaPatch.condicao_pagamento_id = condicao.id;
+    if (Object.keys(formaPatch).length) {
+      await supabase.from('venda_forma_pagamento').update(formaPatch).eq('id', current.id);
+    }
+    return;
+  }
+
+  if (!condicao?.id) return;
+
+  const valor = parseMoney(valorTotal);
+  if (!(valor > 0)) return;
+  const parcelasQtd = Math.max(
+    1,
+    parseInt(condicao.parcelas_padrao, 10) || parcelasDoTexto(condicaoLabel),
+  );
+  const descricao = [order.payment_type, order.payment_terms].filter(Boolean).join(' · ') || null;
+
+  const { data: forma, error: formaError } = await supabase
+    .from('venda_forma_pagamento')
+    .insert({
+      venda_id: vendaId,
+      condicao_pagamento_id: condicao.id,
+      tipo_pagamento_id: tipo?.id || null,
+      valor,
+      descricao,
+      quantidade_parcelas: parcelasQtd,
+    })
+    .select('id')
+    .single();
+  if (formaError) {
+    console.warn('[ploomes] forma de pagamento:', formaError.message);
+    return;
+  }
+
+  const baseDate = order.created_at ? new Date(order.created_at) : new Date();
+  const parcelas = parcelasDaForma(valor, parcelasQtd, parseIntervalosPagamento(condicao), baseDate);
+  if (!parcelas.length) return;
+  const payload = parcelas.map((parcela) => ({
+    venda_forma_pagamento_id: forma.id,
+    ...parcela,
+  }));
+  const inserted = await supabase.from('venda_parcela').insert(payload);
+  if (inserted.error && /percentual/i.test(String(inserted.error.message || ''))) {
+    const retry = await supabase.from('venda_parcela').insert(payload.map(({ percentual, ...rest }) => rest));
+    if (retry.error) console.warn('[ploomes] parcelas:', retry.error.message);
+  } else if (inserted.error) {
+    console.warn('[ploomes] parcelas:', inserted.error.message);
+  }
+}
+
 async function importOrderToVenda(clienteId, order, ctx) {
   const supabase = requireSupabaseAdmin();
   const externalOrderId = String(order.id);
   const existing = ctx.existingMaps.get(externalOrderId);
 
   if (existing?.venda_id) {
+    if ((ctx.integration?.marketplace || DEFAULT_MARKETPLACE) === 'ploomes') {
+      await applyPloomesSaleFields(clienteId, existing.venda_id, order, ctx);
+    }
     return { skipped: true, map: existing, reason: 'already_imported' };
   }
 
   const { items, unmapped } = await buildVendaItems(order, ctx.mapCatalog, supabase);
   const itemsTotal = items.reduce((sum, item) => sum + item.valor_total, 0);
-  const orderTotal = parseMoney(order.total) || itemsTotal;
   const isPloomes = (ctx.integration?.marketplace || DEFAULT_MARKETPLACE) === 'ploomes';
   const frete = isPloomes
     ? parseMoney(order.shipping)
     : parseMoney(order.shipping_cost_customer ?? order.shipping_cost ?? order.shipping);
   const desconto = isPloomes ? parseMoney(order.discount) : 0;
+  const orderTotal = isPloomes
+    ? ploomesSaleTotal(order, itemsTotal, frete, desconto)
+    : (parseMoney(order.total) || itemsTotal);
 
   const buyerClientId = await resolveBuyerClientId(clienteId, order, ctx);
   const buyer = extractOrderBuyer(order);
@@ -921,6 +1287,7 @@ async function importOrderToVenda(clienteId, order, ctx) {
   if (isPloomes) {
     const existingVenda = await findVendaByCodigo(supabase, clienteId, codigoPedido);
     if (existingVenda) {
+      await applyPloomesSaleFields(clienteId, existingVenda.id, order, ctx);
       const map = await upsertOrderMap(clienteId, {
         marketplace,
         integracao_id: ctx.integration?.id || null,
@@ -954,6 +1321,7 @@ async function importOrderToVenda(clienteId, order, ctx) {
     desconto_valor: desconto,
     ...(desconto > 0 ? { desconto_tipo: 'valor' } : {}),
     ...(isPloomes && order.delivery_date ? { prazo_entrega: order.delivery_date } : {}),
+    ...(isPloomes && order.freight_mode ? { modalidade_frete: order.freight_mode } : {}),
     ...carrierFields,
     observacao,
     vendedor_id: ctx.usuarioId || null,
@@ -979,12 +1347,17 @@ async function importOrderToVenda(clienteId, order, ctx) {
     valor_unitario_base: item.valor_unitario_base,
     valor_total: item.valor_total,
     quantidade_expedicao: 0,
+    ...(item.observacao ? { observacao: item.observacao } : {}),
   }));
 
   const { error: itemsError } = await supabase.from('venda_itens').insert(vendaItems);
   if (itemsError) {
     await supabase.from('venda').delete().eq('id', venda.id);
     throw itemsError;
+  }
+
+  if (isPloomes) {
+    await applyPloomesSaleFields(clienteId, venda.id, order, ctx);
   }
 
   if (isPloomes && order.image_urls?.length) {
@@ -1215,6 +1588,9 @@ async function processOrderForImport(clienteId, order, ctx) {
   }
 
   if (existing?.venda_id) {
+    if ((ctx.integration?.marketplace || DEFAULT_MARKETPLACE) === 'ploomes') {
+      await applyPloomesSaleFields(clienteId, existing.venda_id, order, ctx);
+    }
     return { action: 'skipped', map: existing };
   }
 
@@ -1250,6 +1626,7 @@ async function processOrderForImport(clienteId, order, ctx) {
       const codigoPedido = `PL-${String(order.number ?? '')}`;
       const existingVenda = await findVendaByCodigo(requireSupabaseAdmin(), clienteId, codigoPedido);
       if (existingVenda) {
+        await applyPloomesSaleFields(clienteId, existingVenda.id, order, ctx);
         const map = await upsertOrderMap(clienteId, {
           marketplace: 'ploomes',
           integracao_id: ctx.integration?.id || null,

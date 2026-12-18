@@ -25,35 +25,40 @@ export async function ploomesRequest(userKey, path, { method = 'GET', query, bod
     }
   }
 
-  let response;
-  try {
-    response = await fetch(url, {
-      method,
-      headers: {
-        'User-Key': key,
-        Accept: 'application/json',
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch (err) {
-    throw httpError(502, `Falha de rede ao chamar o Ploomes: ${err.message}`);
-  }
+  let lastError = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    let response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers: {
+          'User-Key': key,
+          Accept: 'application/json',
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (err) {
+      throw httpError(502, `Falha de rede ao chamar o Ploomes: ${err.message}`);
+    }
 
-  const text = await response.text();
-  let data = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = { error: text };
-  }
+    const text = await response.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { error: text };
+    }
 
-  if (!response.ok) {
+    if (response.ok) return data;
+
     const message = data?.error?.message || data?.message || data?.error || text || `Ploomes HTTP ${response.status}`;
-    throw httpError(response.status === 401 ? 401 : 502, `Ploomes recusou a chamada: ${message}`);
+    lastError = httpError(response.status === 401 ? 401 : 502, `Ploomes recusou a chamada: ${message}`);
+    if (!/concurrent/i.test(String(message)) || attempt === 4) throw lastError;
+    await new Promise((resolve) => setTimeout(resolve, 350 * (attempt + 1)));
   }
 
-  return data;
+  throw lastError;
 }
 
 export async function listPloomes(userKey, entity, {
@@ -215,9 +220,14 @@ const ORDER_SELECT = [
   'HeaderSourceCode',
   'FooterSourceCode',
   'CoverSourceCode',
-  'Freight',
-  'DeliveryDate',
+  'OwnerId',
 ].join(',');
+
+const ORDER_EXPANDS = [
+  'Owner($select=Id,Name,Email),OtherProperties($expand=Field($select=Name,Key,TypeId))',
+  'OtherProperties($expand=Field($select=Name,Key,TypeId))',
+  'OtherProperties',
+];
 
 function htmlToText(html) {
   return String(html || '')
@@ -298,16 +308,46 @@ async function listOrderLines(userKey, orderIds) {
       top: 100,
       maxPages: 5,
     };
-    try {
-      return await listPloomes(userKey, 'Orders@Products', {
-        ...base,
-        expand: 'Product($select=Id,Name,Code),Parts($expand=Product($select=Id,Name,Code))',
-      });
-    } catch {
-      return listPloomesSafe(userKey, 'Orders@Products', base);
+    const expands = [
+      'Product($select=Id,Name,Code),Parts($expand=Product($select=Id,Name,Code)),OtherProperties($expand=Field($select=Name,Key,TypeId))',
+      'Product($select=Id,Name,Code),Parts($expand=Product($select=Id,Name,Code)),OtherProperties',
+      'Product($select=Id,Name,Code),Parts($expand=Product($select=Id,Name,Code))',
+    ];
+    for (const expand of expands) {
+      try {
+        return await listPloomes(userKey, 'Orders@Products', { ...base, expand });
+      } catch {
+        // O próximo expand tenta de novo sem o campo que o Ploomes recusou.
+      }
     }
+    return listPloomesSafe(userKey, 'Orders@Products', base);
   });
   return pages.flat();
+}
+
+function propertyName(prop) {
+  return String(prop?.Field?.Name || prop?.FieldName || '').trim();
+}
+
+function propertyLabel(prop) {
+  if (!prop) return '';
+  const named = String(prop.ObjectValueName || '').trim();
+  if (named) return named;
+  if (prop.BigStringValue) return htmlToText(prop.BigStringValue);
+  if (prop.StringValue) return String(prop.StringValue).trim();
+  if (prop.DecimalValue != null && prop.DecimalValue !== '') return String(prop.DecimalValue);
+  if (prop.IntegerValue != null && Number(prop.Field?.TypeId) !== 7) return String(prop.IntegerValue);
+  return '';
+}
+
+function findNamedProperty(props, pattern) {
+  return (Array.isArray(props) ? props : []).find((prop) => pattern.test(propertyName(prop))) || null;
+}
+
+function lineDescription(line) {
+  const prop = findNamedProperty(line?.OtherProperties, /^descri/i)
+    || findNamedProperty(line?.OtherProperties, /observa/i);
+  return propertyLabel(prop);
 }
 
 function ploomesSaleLines(line, product) {
@@ -317,6 +357,7 @@ function ploomesSaleLines(line, product) {
     : (parent.Id != null ? String(parent.Id) : '');
   const sku = String(line?.ProductCode || parent.Code || product?.Code || '').trim();
   const parentName = line?.ProductName || parent.Name || product?.Name || 'Item';
+  const itemNote = lineDescription(line);
   const parts = (Array.isArray(line?.Parts) ? line.Parts : []).filter((part) => part && (
     part.Product || part.ProductName || part.Name || part.Quantity != null
   ));
@@ -329,6 +370,7 @@ function ploomesSaleLines(line, product) {
       sku,
       quantity: line?.Quantity,
       price: line?.UnitPrice,
+      item_note: itemNote,
     }];
   }
 
@@ -343,6 +385,7 @@ function ploomesSaleLines(line, product) {
       sku,
       quantity: line?.Quantity,
       price: line?.UnitPrice,
+      item_note: itemNote,
     }];
   }
 
@@ -361,6 +404,7 @@ function ploomesSaleLines(line, product) {
       ploomes_part: true,
       tamanho: sizeName,
       variant_values: ['Único', sizeName],
+      item_note: itemNote,
     };
   });
 }
@@ -394,21 +438,104 @@ function carrierProperty(order, fieldKey) {
   return props.find((prop) => prop?.FieldKey === fieldKey) || null;
 }
 
+async function listOrdersWithFields(userKey, options) {
+  for (const expand of ORDER_EXPANDS) {
+    try {
+      return await listPloomes(userKey, 'Orders', { ...options, expand });
+    } catch {
+      // Sem o expand, o pedido ainda entra. Os campos personalizados ficam para a próxima tentativa.
+    }
+  }
+  return listPloomesSafe(userKey, 'Orders', options);
+}
+
 async function listOrdersForImport(userKey) {
-  const base = {
+  return listOrdersWithFields(userKey, {
     select: ORDER_SELECT,
     orderby: 'Id desc',
     top: 50,
     maxPages: 5,
-  };
-  try {
-    return await listPloomesSafe(userKey, 'Orders', {
-      ...base,
-      expand: 'OtherProperties',
-    });
-  } catch {
-    return listPloomesSafe(userKey, 'Orders', base);
+  });
+}
+
+function foldName(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function attachOrderFieldNames(userKey, orders, lines) {
+  const props = [
+    ...orders.flatMap((order) => order.OtherProperties || []),
+    ...lines.flatMap((line) => line.OtherProperties || []),
+  ];
+  const missingName = props.some((prop) => prop?.FieldKey && !propertyName(prop));
+  if (missingName) {
+    try {
+      const fields = await listPloomesSafe(userKey, 'Fields', {
+        select: 'Id,Key,Name,TypeId,EntityId',
+        top: 100,
+        maxPages: 8,
+      });
+      const byKey = new Map((fields || []).map((field) => [String(field.Key), field]));
+      for (const prop of props) {
+        if (propertyName(prop) || !prop?.FieldKey) continue;
+        const field = byKey.get(String(prop.FieldKey));
+        if (field) prop.Field = field;
+      }
+    } catch {
+      // Sem o nome do campo, o valor personalizado não é usado.
+    }
   }
+
+  const optionIds = [];
+  for (const prop of props) {
+    if (Number(prop?.Field?.TypeId) !== 7) continue;
+    if (String(prop.ObjectValueName || '').trim()) continue;
+    const optionId = prop.IntegerValue ?? prop.ObjectValueId;
+    if (optionId != null && optionId !== '') optionIds.push(optionId);
+  }
+  if (!optionIds.length) return;
+  try {
+    const options = await listByIdsSafe(
+      userKey,
+      'Fields@OptionsTables@Options',
+      optionIds,
+      'Id,Name',
+    );
+    const byId = new Map(options.map((option) => [String(option.Id), option.Name]));
+    for (const prop of props) {
+      if (String(prop.ObjectValueName || '').trim()) continue;
+      const optionId = prop.IntegerValue ?? prop.ObjectValueId;
+      const name = optionId != null ? byId.get(String(optionId)) : null;
+      if (name) prop.ObjectValueName = name;
+    }
+  } catch {
+    // A opção sem nome não vira texto.
+  }
+}
+
+function prazoEntregaFromOrder(props, notesText) {
+  const prazoText = propertyLabel(findNamedProperty(props, /prazo/i));
+  const dateInField = prazoText.match(/(\d{2}\/\d{2}\/\d{4})/);
+  if (dateInField) return dateInField[1];
+  const dateInNotes = String(notesText || '').match(/prazo[^\d]{0,48}(\d{2}\/\d{2}\/\d{4})/i);
+  if (dateInNotes) return dateInNotes[1];
+  if (prazoText) return prazoText;
+  return null;
+}
+
+function modalidadeFromFrete(label) {
+  const text = foldName(label);
+  if (!text) return null;
+  if (/sem frete/.test(text)) return '9';
+  if (/destinat/.test(text)) return '1';
+  if (/terceir/.test(text)) return '2';
+  if (/remetente|emitente|\bcif\b/.test(text)) return '0';
+  return null;
 }
 
 const carrierFieldCache = new Map();
@@ -502,6 +629,8 @@ async function normalizeOrderBatch(userKey, orders) {
     resolveOrderCarriers(userKey, orders),
   ]);
 
+  await attachOrderFieldNames(userKey, orders, lines);
+
   const productIds = lines.map((line) => line.ProductId).filter(Boolean);
   const products = await listByIdsSafe(userKey, 'Products', productIds, 'Id,Name,Code,UnitPrice');
   const productById = new Map(products.map((product) => [String(product.Id), product]));
@@ -524,9 +653,21 @@ async function normalizeOrderBatch(userKey, orders) {
   return orders.map((order) => {
     const contact = contactById.get(String(order.ContactId)) || null;
     const orderLines = linesByOrder.get(String(order.Id)) || [];
-    const html = collectOrderHtml(order, sectionsByOrder.get(String(order.Id)));
+    const props = Array.isArray(order.OtherProperties) ? order.OtherProperties : [];
+    const observacoes = findNamedProperty(props, /^observa/i);
+    const observacoesHtml = observacoes?.BigStringValue || observacoes?.StringValue || '';
+    const html = [collectOrderHtml(order, sectionsByOrder.get(String(order.Id))), observacoesHtml]
+      .filter(Boolean)
+      .join('\n');
     const notesText = htmlToText(html);
     const carrier = carriersByOrder.get(String(order.Id)) || {};
+    const freightProp = findNamedProperty(props, /valor do frete/i);
+    const freightCustom = Number(freightProp?.DecimalValue);
+    const shipping = Number.isFinite(freightCustom) && freightCustom > 0
+      ? freightCustom
+      : readMoneyField(order, ['Freight', 'FreightValue', 'Shipping', 'ShippingCost']);
+    const totalGeralProp = findNamedProperty(props, /^total geral$/i);
+    const totalGeral = Number(totalGeralProp?.DecimalValue);
     return {
       id: order.Id,
       number: order.OrderNumber ?? order.Id,
@@ -534,9 +675,15 @@ async function normalizeOrderBatch(userKey, orders) {
       status: 'open',
       payment_status: 'paid',
       total: order.Amount,
+      total_geral: Number.isFinite(totalGeral) && totalGeral > 0 ? totalGeral : null,
       discount: Number(order.Discount) || 0,
-      shipping: readMoneyField(order, ['Freight', 'FreightValue', 'Shipping', 'ShippingCost']),
-      delivery_date: readDeliveryDate(order),
+      shipping,
+      freight_mode: modalidadeFromFrete(propertyLabel(findNamedProperty(props, /^frete$/i))),
+      delivery_date: prazoEntregaFromOrder(props, notesText) || readDeliveryDate(order),
+      owner_name: order.Owner?.Name || null,
+      owner_email: order.Owner?.Email || null,
+      payment_type: propertyLabel(findNamedProperty(props, /forma de pagamento/i)) || null,
+      payment_terms: propertyLabel(findNamedProperty(props, /condi[cç][aã]o de pagamento/i)) || null,
       description: htmlToText(order.Description),
       internal_comments: htmlToText(order.InternalComments),
       notes_text: notesText,
@@ -571,13 +718,12 @@ async function normalizeOrderBatch(userKey, orders) {
 }
 
 async function listSinglePloomesOrder(userKey, orderId) {
-  const filter = `Id eq ${orderId}`;
-  const base = { filter, select: ORDER_SELECT, top: 1, maxPages: 1 };
-  try {
-    return await listPloomesSafe(userKey, 'Orders', { ...base, expand: 'OtherProperties' });
-  } catch {
-    return listPloomesSafe(userKey, 'Orders', base);
-  }
+  return listOrdersWithFields(userKey, {
+    filter: `Id eq ${orderId}`,
+    select: ORDER_SELECT,
+    top: 1,
+    maxPages: 1,
+  });
 }
 
 export async function listNormalizedPloomesOrders(userKey) {
