@@ -287,7 +287,7 @@ async function listOrderLines(userKey, orderIds) {
     const filter = chunk.map((id) => `OrderId eq ${id}`).join(' or ');
     const base = {
       filter,
-      select: 'Id,OrderId,ProductId,ProductName,Quantity,UnitPrice,Total,Discount',
+      select: 'Id,OrderId,ProductId,ProductName,ProductCode,Quantity,UnitPrice,Total,Discount',
       top: 100,
       maxPages: 5,
     };
@@ -308,10 +308,10 @@ function ploomesSaleLines(line, product) {
   const productId = line?.ProductId != null
     ? String(line.ProductId)
     : (parent.Id != null ? String(parent.Id) : '');
-  const sku = String(parent.Code || product?.Code || '').trim();
+  const sku = String(line?.ProductCode || parent.Code || product?.Code || '').trim();
   const parentName = line?.ProductName || parent.Name || product?.Name || 'Item';
   const parts = (Array.isArray(line?.Parts) ? line.Parts : []).filter((part) => part && (
-    part.Product || part.ProductName || part.Quantity != null
+    part.Product || part.ProductName || part.Name || part.Quantity != null
   ));
 
   if (!parts.length) {
@@ -325,9 +325,21 @@ function ploomesSaleLines(line, product) {
     }];
   }
 
-  return parts.map((part) => {
-    const partProduct = part.Product || {};
-    const sizeName = String(partProduct.Name || part.ProductName || '').trim() || 'Único';
+  const sizedParts = parts
+    .map((part) => ({ part, sizeName: ploomesPartSize(part, parentName) }))
+    .filter((entry) => entry.sizeName);
+  if (!sizedParts.length) {
+    return [{
+      product_id: productId,
+      variant_id: productId,
+      name: parentName,
+      sku,
+      quantity: line?.Quantity,
+      price: line?.UnitPrice,
+    }];
+  }
+
+  return sizedParts.map(({ part, sizeName }) => {
     const partId = part.ProductId != null
       ? String(part.ProductId)
       : (part.Id != null ? String(part.Id) : productId);
@@ -344,6 +356,21 @@ function ploomesSaleLines(line, product) {
       variant_values: ['Único', sizeName],
     };
   });
+}
+
+function ploomesPartSize(part, parentName) {
+  const parent = String(parentName || '').trim().toLowerCase();
+  const productName = String(part?.Product?.Name || '').trim();
+  const partName = String(part?.Name || part?.ProductName || '').trim();
+  const candidate = [productName, partName].find((value) => {
+    const label = String(value || '').trim();
+    if (!label || label.toLowerCase() === parent) return false;
+    return label.length <= 12;
+  });
+  if (candidate) return candidate;
+  const suffix = partName.split(' - ').pop()?.trim();
+  if (suffix && suffix.toLowerCase() !== parent && suffix.length <= 12 && suffix !== partName) return suffix;
+  return '';
 }
 
 function pickCarrierField(fields) {

@@ -873,6 +873,9 @@ async function importOrderToVenda(clienteId, order, ctx) {
   if (unmapped.length) {
     observacao += ` · Itens não vinculados: ${unmapped.join(', ')}`;
   }
+  if (isPloomes && (order.products || []).some((line) => line.ploomes_sem_grade)) {
+    observacao += '\nO Ploomes não informou a grade deste item. A quantidade entrou na variação Único da peça.';
+  }
   if (isPloomes) {
     const notes = [order.description, order.internal_comments, order.notes_text]
       .map((text) => String(text || '').trim())

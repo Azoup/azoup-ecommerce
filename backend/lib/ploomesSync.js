@@ -392,13 +392,14 @@ async function ensurePieceVariation(supabase, produto, tamanho, price, tabelaPre
   if (!produto.produto_cor_tamanho) produto.produto_cor_tamanho = [];
   produto.produto_cor_tamanho.push(data);
   if (tabelaPrecoId && price != null && price !== '') {
-    await supabase.from('produto_cor_tamanho_tabela_preco').upsert({
+    const { error: priceError } = await supabase.from('produto_cor_tamanho_tabela_preco').upsert({
       produto_id: produto.id,
       cor: 'Único',
       tamanho: sizeName,
       tabela_preco_id: tabelaPrecoId,
       preco: Number(price) || 0,
     }, { onConflict: 'produto_id,cor,tamanho,tabela_preco_id' });
+    if (priceError) console.warn('[ploomes] preço da variação:', priceError.message);
   }
   return data;
 }
@@ -407,10 +408,12 @@ export async function linkPloomesSalePieces(clienteId, integration, orders, mapC
   const pieces = new Map();
   for (const order of orders || []) {
     for (const line of order.products || []) {
-      if (!line?.ploomes_part) continue;
-      const sku = String(line.sku || '').trim();
-      const tamanho = String(line.tamanho || '').trim();
-      if (!sku || !tamanho) continue;
+      const sku = String(line?.sku || '').trim();
+      if (!sku) continue;
+      const tamanho = line?.ploomes_part
+        ? String(line.tamanho || '').trim()
+        : 'Único';
+      if (!tamanho) continue;
       const key = pieceKey(sku);
       if (!pieces.has(key)) {
         pieces.set(key, { sku, name: line.name_without_variants || line.name || sku, sizes: new Map() });
@@ -418,7 +421,7 @@ export async function linkPloomesSalePieces(clienteId, integration, orders, mapC
       const piece = pieces.get(key);
       const sizeKey = pieceKey(tamanho);
       if (!piece.sizes.has(sizeKey)) {
-        piece.sizes.set(sizeKey, { tamanho, price: line.price });
+        piece.sizes.set(sizeKey, { tamanho, price: line.price, semGrade: !line?.ploomes_part });
       }
     }
   }
@@ -479,16 +482,12 @@ export async function linkPloomesSalePieces(clienteId, integration, orders, mapC
 
   for (const order of orders || []) {
     for (const line of order.products || []) {
-      if (!line?.ploomes_part) continue;
-      const variationId = resolved.get(`${pieceKey(line.sku)}|${pieceKey(line.tamanho)}`);
-      if (variationId) {
-        line.variant_id = variationId;
-        line.product_id = produtos.get(pieceKey(line.sku))?.id || line.product_id;
-        continue;
-      }
-      line.variant_id = '';
-      line.product_id = '';
-      line.sku = '';
+      const tamanho = line?.ploomes_part ? line.tamanho : 'Único';
+      const variationId = resolved.get(`${pieceKey(line.sku)}|${pieceKey(tamanho)}`);
+      if (!variationId) continue;
+      line.variant_id = variationId;
+      line.product_id = produtos.get(pieceKey(line.sku))?.id || line.product_id;
+      if (!line.ploomes_part) line.ploomes_sem_grade = true;
     }
   }
 }
